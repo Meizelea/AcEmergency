@@ -1,115 +1,90 @@
-import React from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+// Shared helpers for the backend's StandardResultsSetPagination (core/pagination.py):
+//   default 10 rows per page, ?page=N, ?page_size=N (max 50),
+//   response shape { count, next, previous, results }.
 
-import { PAGE_SIZE_OPTIONS } from '../utils/pagination';
+export const DEFAULT_PAGE_SIZE = 10;
+export const MAX_PAGE_SIZE = 50;
+export const PAGE_SIZE_OPTIONS = [10, 25, 50];
 
-// 1 ... 4 5 6 ... 20
-const buildPageItems = (current, total) => {
-  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+// Set to true once the backend accepts search / filter / ordering query parameters on the list endpoints
+// (each page documents the parameter names it sends). While this is false, the search box and filters
+// only narrow the rows already loaded for the CURRENT page, and changing them does not call the server.
+export const SERVER_FILTERS = false;
 
-  const pages = new Set([1, total, current - 1, current, current + 1]);
-  if (current <= 3) [2, 3, 4].forEach((p) => pages.add(p));
-  if (current >= total - 2) [total - 1, total - 2, total - 3].forEach((p) => pages.add(p));
-
-  const sorted = [...pages].filter((p) => p >= 1 && p <= total).sort((a, b) => a - b);
-  const items = [];
-  sorted.forEach((p, i) => {
-    if (i > 0 && p - sorted[i - 1] > 1) items.push(`gap-${i}`);
-    items.push(p);
-  });
-  return items;
+// Accepts a plain array (old shape) or a paginated object and always returns the same structure.
+export const parsePage = (data) => {
+  if (Array.isArray(data)) {
+    return { results: data, count: data.length, next: null, previous: null };
+  }
+  const results = Array.isArray(data?.results) ? data.results : [];
+  const count = Number.isFinite(Number(data?.count)) ? Number(data.count) : results.length;
+  return { results, count, next: data?.next || null, previous: data?.previous || null };
 };
 
-/**
- * Footer pager for server-paginated tables.
- * props: page (1-based), pageSize, count (total rows on the server),
- *        onPageChange(page), onPageSizeChange(size), note (optional small hint), disabled
- */
-export default function Pagination({
-  page,
-  pageSize,
-  count,
-  onPageChange,
-  onPageSizeChange,
-  note = '',
-  disabled = false
-}) {
-  const total = Math.max(0, Number(count) || 0);
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const current = Math.min(Math.max(1, page), totalPages);
-  const first = total === 0 ? 0 : (current - 1) * pageSize + 1;
-  const last = Math.min(current * pageSize, total);
-  const items = buildPageItems(current, totalPages);
+// Appends query parameters, skipping empty values.
+export const buildUrl = (base, params = {}) => {
+  const search = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value === undefined || value === null || value === '') return;
+    search.set(key, String(value));
+  });
+  const query = search.toString();
+  if (!query) return base;
+  return `${base}${base.includes('?') ? '&' : '?'}${query}`;
+};
 
-  const buttonBase =
-    'min-w-[30px] h-[30px] px-2 rounded-lg border text-[11px] font-black transition-all active:scale-95 cursor-pointer disabled:cursor-not-allowed';
+const pad2 = (n) => String(n).padStart(2, '0');
+export const toYMD = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 
-  return (
-    <div className="px-4 sm:px-5 py-3 border-t border-gray-100 bg-gray-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
-      <div>
-        <span className="text-[11px] text-gray-500 font-bold block">
-          {total === 0 ? 'No entries' : `Showing ${first}-${last} of ${total}`}
-        </span>
-        {note && <span className="text-[10px] text-amber-600 font-semibold block mt-0.5">{note}</span>}
-      </div>
+// Turns the date filter UI state into created_from / created_to (YYYY-MM-DD) query parameters.
+export const getDateRangeParams = (preset, from, to) => {
+  if (from || to) return { created_from: from || '', created_to: to || '' };
 
-      <div className="flex flex-wrap items-center gap-3">
-        <label className="flex items-center gap-1.5 text-[11px] font-bold text-gray-500">
-          Rows
-          <select
-            value={pageSize}
-            disabled={disabled}
-            onChange={(e) => onPageSizeChange(Number(e.target.value))}
-            className="bg-white border border-gray-300 rounded-lg px-2 py-1 text-[11px] font-black text-gray-700 focus:outline-none cursor-pointer"
-          >
-            {PAGE_SIZE_OPTIONS.map((size) => (
-              <option key={size} value={size}>{size}</option>
-            ))}
-          </select>
-        </label>
+  const now = new Date();
+  if (preset === 'today') {
+    const today = toYMD(now);
+    return { created_from: today, created_to: today };
+  }
+  if (preset === '7_days' || preset === '30_days') {
+    const start = new Date(now);
+    start.setDate(start.getDate() - (preset === '7_days' ? 7 : 30));
+    return { created_from: toYMD(start), created_to: toYMD(now) };
+  }
+  return {};
+};
 
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => onPageChange(current - 1)}
-            disabled={disabled || current <= 1}
-            className={`${buttonBase} bg-white border-gray-300 text-gray-700 hover:bg-gray-50 disabled:opacity-40`}
-            title="Previous page"
-          >
-            <ChevronLeft size={15} className="mx-auto" />
-          </button>
+// Loads EVERY page of a list endpoint (50 rows per request). Use it only for short, bounded lists
+// (emergency units, barangay admins). Failure bodies are not read, so callers can still parse them.
+//   returns { ok, status, response, results, truncated }
+export async function fetchAllPages(
+  baseUrl,
+  options = {},
+  { pageSize = MAX_PAGE_SIZE, maxPages = 20 } = {},
+  fetcher = (url, opts) => fetch(url, opts)
+) {
+  const origin = new URL(baseUrl).origin;
+  let url = buildUrl(baseUrl, { page_size: pageSize });
+  const results = [];
+  let response = null;
 
-          {items.map((item) =>
-            typeof item === 'string' ? (
-              <span key={item} className="px-1 text-gray-400 text-[11px] font-black select-none">…</span>
-            ) : (
-              <button
-                key={item}
-                type="button"
-                onClick={() => onPageChange(item)}
-                disabled={disabled}
-                className={`${buttonBase} ${
-                  item === current
-                    ? 'bg-gray-900 border-gray-900 text-white'
-                    : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-50'
-                }`}
-              >
-                {item}
-              </button>
-            )
-          )}
+  for (let i = 0; url && i < maxPages; i++) {
+    response = await fetcher(url, options);
 
-          <button
-            type="button"
-            onClick={() => onPageChange(current + 1)}
-            disabled={disabled || current >= totalPages}
-            className={`${buttonBase} bg-white border-gray-300 text-gray-700 hover:bg-gray-50 disabled:opacity-40`}
-            title="Next page"
-          >
-            <ChevronRight size={15} className="mx-auto" />
-          </button>
-        </div>
-      </div>
-    </div>
-  );
+    if (!response || !response.ok) {
+      return { ok: false, status: response ? response.status : 0, response, results, truncated: false };
+    }
+
+    const page = parsePage(await response.json());
+    results.push(...page.results);
+
+    if (page.next) {
+      // Rebuild the "next" link on our own origin to avoid http/https host mismatches
+      const next = new URL(page.next, origin);
+      url = `${origin}${next.pathname}${next.search}`;
+    } else {
+      url = null;
+    }
+  }
+
+  return { ok: true, status: 200, response, results, truncated: Boolean(url) };
 }
