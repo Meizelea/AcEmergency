@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Users, Search, Mail, X, UserCircle, Phone,
@@ -8,6 +8,8 @@ import {
 } from 'lucide-react';
 
 import AdminLayout from '../components/header';
+import Pagination from '../components/Pagination';
+import { buildUrl, parsePage, DEFAULT_PAGE_SIZE, SERVER_FILTERS } from '../utils/pagination';
 
 export const ANGELES_BARANGAYS = [
   "Sta. Trinidad",
@@ -81,22 +83,36 @@ const formatApiError = (data, fallback) => {
   return parts.length ? parts.join(' | ') : fallback;
 };
 
-const CACHE_KEY_CITIZENS = 'cache_admin_citizens_v2';
+// v3: the list is paginated ({ count, results }); only page 1 at the default page size is cached
+const CACHE_KEY_CITIZENS = 'cache_admin_citizens_v3';
+
+const readCachedResidents = () => {
+  try {
+    const raw = sessionStorage.getItem(CACHE_KEY_CITIZENS);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && Array.isArray(parsed.results) ? parsed : null;
+  } catch {
+    return null;
+  }
+};
 
 export default function UsersPage() {
   const navigate = useNavigate();
 
   // Cached state initialization
-  const [users, setUsers] = useState(() => {
-    const cached = sessionStorage.getItem(CACHE_KEY_CITIZENS);
-    return cached ? JSON.parse(cached) : [];
-  });
+  const [cachedFirstPage] = useState(readCachedResidents);
+  const [users, setUsers] = useState(cachedFirstPage?.results || []);
+  const [totalCount, setTotalCount] = useState(cachedFirstPage?.count || 0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [debouncedSearch, setDebouncedSearch] = useState('');
 
   // Refs keep fetchUsers stable. Previously it depended on users.length, so the first
   // load (0 -> N users) recreated the function and re-fired the effect: a second request.
   const hasUsersRef = useRef(users.length > 0);
   const lastFetchRef = useRef(0);
-  const inFlightRef = useRef(false);
+  const requestIdRef = useRef(0);          // only the newest request may update the table
+  const lastQueryKeyRef = useRef('{}');
 
   const [isLoading, setIsLoading] = useState(() => users.length === 0);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -128,7 +144,28 @@ export default function UsersPage() {
   const token = localStorage.getItem('ac_token');
   const API_BASE_URL = import.meta.env.VITE_API_URL || 'https://api.aksyon.online';
 
-  // 1. FETCH USERS EXCLUSIVELY FOR THIS PAGE (single endpoint: GET /api/users/admin/)
+  // Debounce the search box before it is sent to the server
+  useEffect(() => {
+    if (!SERVER_FILTERS) return undefined;
+    const timer = setTimeout(() => setDebouncedSearch(searchQuery), 400);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  // Query parameters sent to the server. Empty while SERVER_FILTERS is off, so changing a filter
+  // does not call the API (search and filters then only narrow the rows already loaded).
+  //   search, is_active
+  const serverQuery = useMemo(() => {
+    if (!SERVER_FILTERS) return {};
+    const query = {};
+    if (debouncedSearch.trim()) query.search = debouncedSearch.trim();
+    if (reportFilter === 'CLEAN') query.is_active = 'true';
+    if (reportFilter === 'DISABLED') query.is_active = 'false';
+    return query;
+  }, [debouncedSearch, reportFilter]);
+  const serverQueryKey = JSON.stringify(serverQuery);
+
+  // 1. FETCH USERS EXCLUSIVELY FOR THIS PAGE
+  //    GET /api/users/admin/?page=&page_size=   (server-side pagination: { count, results })
   const fetchUsers = useCallback(async (silent = false) => {
     const cleanToken = (localStorage.getItem('ac_token') || '').replace(/^(Token|Bearer)\s+/i, '').trim();
     if (!cleanToken) {
@@ -136,52 +173,74 @@ export default function UsersPage() {
       return;
     }
 
-    if (inFlightRef.current) return; // never run two fetches at once
-    inFlightRef.current = true;
+    // A changed server-side filter restarts from page 1. This call is skipped; the page change triggers the next one.
+    if (lastQueryKeyRef.current !== serverQueryKey) {
+      lastQueryKeyRef.current = serverQueryKey;
+      if (page !== 1) {
+        setPage(1);
+        return;
+      }
+    }
 
+    const requestId = ++requestIdRef.current;
     if (!silent && !hasUsersRef.current) setIsLoading(true);
     setIsSyncing(true);
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/users/admin/`, {
+      const url = buildUrl(`${API_BASE_URL}/api/users/admin/`, {
+        ...JSON.parse(serverQueryKey),
+        page,
+        page_size: pageSize
+      });
+      const response = await fetch(url, {
         method: 'GET',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Token ${cleanToken}`
         }
       });
+      if (requestId !== requestIdRef.current) return;
 
       if (response.ok) {
-        const data = await response.json();
-        const list = Array.isArray(data) ? data : (data?.results || []);
+        const parsed = parsePage(await response.json());
+        if (requestId !== requestIdRef.current) return;
+
         hasUsersRef.current = true;
-        setUsers(list);
-        try {
-          sessionStorage.setItem(CACHE_KEY_CITIZENS, JSON.stringify(list));
-        } catch {
-          /* storage unavailable - ignore */
+        setUsers(parsed.results);
+        setTotalCount(parsed.count);
+        if (page === 1 && pageSize === DEFAULT_PAGE_SIZE && serverQueryKey === '{}') {
+          try {
+            sessionStorage.setItem(CACHE_KEY_CITIZENS, JSON.stringify({ count: parsed.count, results: parsed.results }));
+          } catch {
+            /* storage unavailable - ignore */
+          }
         }
         setErrorMsg('');
+      } else if (response.status === 404 && page > 1) {
+        // That page no longer exists: go back one page
+        setPage(p => Math.max(1, p - 1));
+        return;
       } else if (response.status === 401) {
         setErrorMsg('Your session has expired. Please log in again.');
       } else {
         setErrorMsg(`Could not load residents (${response.status}). Please try again.`);
       }
     } catch (error) {
+      if (requestId !== requestIdRef.current) return;
       console.warn('Failed fetching residents:', error);
       setErrorMsg('Could not reach the server. Check your connection and try again.');
     } finally {
-      lastFetchRef.current = Date.now();
-      inFlightRef.current = false;
-      setIsLoading(false);
-      setIsSyncing(false);
+      if (requestId === requestIdRef.current) {
+        lastFetchRef.current = Date.now();
+        setIsLoading(false);
+        setIsSyncing(false);
+      }
     }
-  }, [navigate, API_BASE_URL]);
+  }, [navigate, API_BASE_URL, page, pageSize, serverQueryKey]);
 
-  // FETCH ON MOUNT AND ON TAB REFOCUS (at most once every 30s)
+  // FETCH ON MOUNT, WHEN THE PAGE / PAGE SIZE / SERVER-SIDE FILTERS CHANGE, AND ON TAB REFOCUS (at most every 30s)
   useEffect(() => {
-    const hasCache = Boolean(sessionStorage.getItem(CACHE_KEY_CITIZENS));
-    fetchUsers(hasCache);
+    fetchUsers(hasUsersRef.current);
 
     const handleFocus = () => {
       if (Date.now() - lastFetchRef.current < 30000) return;
@@ -239,6 +298,9 @@ export default function UsersPage() {
     const diff = (Number(a.id) || 0) - (Number(b.id) || 0);
     return idSortOrder === 'asc' ? diff : -diff;
   });
+
+  const filtersActive = Boolean(searchQuery.trim() || reportFilter !== 'ALL');
+  const pagerNote = !SERVER_FILTERS && filtersActive ? 'Search and filters only apply to the rows on this page.' : '';
 
   const handleOpenUserModal = (user) => {
     setSelectedUser(user);
@@ -425,7 +487,7 @@ export default function UsersPage() {
             <h1 className="font-black text-xl sm:text-2xl text-gray-900">Registered Residents</h1>
           </div>
           <span className="text-xs sm:text-sm text-gray-900 font-black">
-            {filteredUsers.length} Enrolled Residents
+            {totalCount} Enrolled Residents
           </span>
         </div>
 
@@ -569,6 +631,15 @@ export default function UsersPage() {
               </tbody>
             </table>
           </div>
+
+          <Pagination
+            page={page}
+            pageSize={pageSize}
+            count={totalCount}
+            note={pagerNote}
+            onPageChange={setPage}
+            onPageSizeChange={(size) => { setPageSize(size); setPage(1); }}
+          />
         </div>
       </div>
 

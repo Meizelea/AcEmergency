@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { 
   FileText, Search, Filter, MapPin, X, 
@@ -11,6 +11,11 @@ import L from 'leaflet';
 
 import AdminLayout from '../components/header';
 import DateRangeFilter from '../components/DateRangeFilter';
+import Pagination from '../components/Pagination';
+import {
+  buildUrl, parsePage, fetchAllPages, getDateRangeParams,
+  DEFAULT_PAGE_SIZE, SERVER_FILTERS
+} from '../utils/pagination';
 
 const getApiBaseUrl = () => {
   if (import.meta.env.VITE_API_URL) {
@@ -22,13 +27,13 @@ const getApiBaseUrl = () => {
 const API_BASE_URL = getApiBaseUrl();
 
 // CACHE KEYS
-// v13: the list now embeds the reporter's first/last name and no longer carries media URLs
-const CACHE_KEY_REPORTS = 'cache_admin_reports_v13';
+// v14: the list is paginated ({ count, results }); only page 1 at the default page size is cached
+const CACHE_KEY_REPORTS = 'cache_admin_reports_v14';
 const CACHE_KEY_UNITS = 'cache_admin_units_v2';
 
 // Remove caches left behind by older versions of this page.
 try {
-  ['cache_admin_reports_v12', 'cache_admin_users_map_v10', 'cache_admin_users_map_v11', 'cache_admin_phones_map_v1']
+  ['cache_admin_reports_v12', 'cache_admin_reports_v13', 'cache_admin_users_map_v10', 'cache_admin_users_map_v11', 'cache_admin_phones_map_v1']
     .forEach((key) => sessionStorage.removeItem(key));
 } catch {
   /* ignore */
@@ -92,6 +97,27 @@ const CATEGORY_UNIT_TYPES = {
 };
 
 const STATUS_API = { Pending: 'pending', Ongoing: 'ongoing', Resolved: 'resolved', Dismissed: 'dismissed' };
+
+// Display name -> API value, used for the server-side category filter
+const CATEGORY_API = {
+  'Road Accident': 'road_accident',
+  'Fire': 'fire',
+  'Medical Emergency': 'medical_emergency',
+  'Flooding and Natural Hazards': 'natural_hazard',
+  'Infrastructure Hazard': 'infrastructure_hazard',
+  'Public Safety Incident': 'public_safety',
+  'Other': 'other'
+};
+
+const readCachedReports = () => {
+  try {
+    const raw = sessionStorage.getItem(CACHE_KEY_REPORTS);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && Array.isArray(parsed.results) ? parsed : null;
+  } catch {
+    return null;
+  }
+};
 const STATUS_OPTIONS = ['Pending', 'Ongoing', 'Resolved', 'Dismissed'];
 
 const normalizeStatus = (value) => {
@@ -155,10 +181,11 @@ const DetailRow = ({ label, children, last = false, labelClass = 'text-gray-400'
 export default function ReportsPage() {
   const navigate = useNavigate();
 
-  const [reports, setReports] = useState(() => {
-    const cached = sessionStorage.getItem(CACHE_KEY_REPORTS);
-    return cached ? JSON.parse(cached) : [];
-  });
+  const [cachedFirstPage] = useState(readCachedReports);
+  const [reports, setReports] = useState(cachedFirstPage?.results || []);
+  const [totalCount, setTotalCount] = useState(cachedFirstPage?.count || 0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
 
   const [emergencyUnits, setEmergencyUnits] = useState(() => {
     const cached = localStorage.getItem(CACHE_KEY_UNITS);
@@ -176,6 +203,7 @@ export default function ReportsPage() {
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [sortBy, setSortBy] = useState('date_desc');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [pageError, setPageError] = useState('');
   // Full report returned by GET /api/reports/admin/<id>/ when a report is opened.
   // It carries the resident (username, email, contact, barangay) and the signed media URLs.
@@ -201,7 +229,8 @@ export default function ReportsPage() {
 
   // Refs that keep the fetch functions stable and prevent request storms
   const hasReportsRef = useRef(reports.length > 0);
-  const inFlightRef = useRef(false);
+  const requestIdRef = useRef(0);          // only the newest request may update the table
+  const lastQueryKeyRef = useRef('{}');
   const lastFetchRef = useRef(0);
   const modalReportIdRef = useRef(null);     // guards against a slow detail response for a report that was closed
 
@@ -282,73 +311,122 @@ export default function ReportsPage() {
     return 'Exact address not specified';
   };
 
+  // The nearest-responder calculation needs EVERY unit, so all pages are loaded (50 per request)
   const fetchEmergencyUnits = useCallback(async () => {
     try {
-      const response = await fetch(`${API_BASE_URL}/api/emergency-units/`, {
+      const result = await fetchAllPages(`${API_BASE_URL}/api/emergency-units/`, {
         method: 'GET',
         headers: getAuthHeaders()
       });
-      if (response.ok) {
-        const data = await response.json();
-        const rawList = Array.isArray(data) ? data : (data?.results || []);
-        setEmergencyUnits(rawList);
-        localStorage.setItem(CACHE_KEY_UNITS, JSON.stringify(rawList));
+      if (result.ok) {
+        setEmergencyUnits(result.results);
+        localStorage.setItem(CACHE_KEY_UNITS, JSON.stringify(result.results));
       }
     } catch (error) {
       console.error("Error fetching emergency units:", error);
     }
   }, [getAuthHeaders]);
 
-  // GET /api/reports/admin/ (stable function: it does NOT depend on reports.length)
+  // Debounce the search box before it is sent to the server
+  useEffect(() => {
+    if (!SERVER_FILTERS) return undefined;
+    const timer = setTimeout(() => setDebouncedSearch(searchQuery), 400);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  // Query parameters sent to the server. Empty while SERVER_FILTERS is off, so changing a filter
+  // does not call the API (search and filters then only narrow the rows already loaded).
+  //   search, status, category, created_from, created_to, ordering
+  const serverQuery = useMemo(() => {
+    if (!SERVER_FILTERS) return {};
+    const query = {};
+    if (debouncedSearch.trim()) query.search = debouncedSearch.trim();
+    if (statusFilter !== 'All') query.status = STATUS_API[statusFilter];
+    if (categoryFilter !== 'All') query.category = CATEGORY_API[categoryFilter];
+    Object.assign(query, getDateRangeParams(dateRangeFilter, fromDate, toDate));
+    query.ordering =
+      sortBy === 'date_asc' ? 'created_at' : sortBy === 'resolved_desc' ? '-resolved_at' : '-created_at';
+    return query;
+  }, [debouncedSearch, statusFilter, categoryFilter, dateRangeFilter, fromDate, toDate, sortBy]);
+  const serverQueryKey = JSON.stringify(serverQuery);
+
+  // GET /api/reports/admin/?page=&page_size=   (server-side pagination: { count, results })
   const fetchReports = useCallback(async (silent = false) => {
     if (!token) return;
-    if (inFlightRef.current) return; // never run two list fetches at once
-    inFlightRef.current = true;
 
+    // A changed server-side filter restarts from page 1. This call is skipped; the page change triggers the next one.
+    if (lastQueryKeyRef.current !== serverQueryKey) {
+      lastQueryKeyRef.current = serverQueryKey;
+      if (page !== 1) {
+        setPage(1);
+        return;
+      }
+    }
+
+    const requestId = ++requestIdRef.current;
     if (!silent && !hasReportsRef.current) setIsLoading(true);
     setIsSyncing(true);
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/reports/admin/`, {
-        method: 'GET',
-        headers: getAuthHeaders()
+      const url = buildUrl(`${API_BASE_URL}/api/reports/admin/`, {
+        ...JSON.parse(serverQueryKey),
+        page,
+        page_size: pageSize
       });
+      const response = await fetch(url, { method: 'GET', headers: getAuthHeaders() });
+      if (requestId !== requestIdRef.current) return;
 
       if (response.ok) {
-        const data = await response.json();
-        const rawList = Array.isArray(data) ? data : (data?.results || data?.data || []);
-        const sorted = rawList.sort((a, b) => (b.id || 0) - (a.id || 0));
+        const parsed = parsePage(await response.json());
+        if (requestId !== requestIdRef.current) return;
 
         hasReportsRef.current = true;
-        setReports(sorted);
-        sessionStorage.setItem(CACHE_KEY_REPORTS, JSON.stringify(sorted));
+        setReports(parsed.results);
+        setTotalCount(parsed.count);
+        if (page === 1 && pageSize === DEFAULT_PAGE_SIZE && serverQueryKey === '{}') {
+          try {
+            sessionStorage.setItem(CACHE_KEY_REPORTS, JSON.stringify({ count: parsed.count, results: parsed.results }));
+          } catch {
+            /* storage unavailable - ignore */
+          }
+        }
         setPageError(prev => (prev.startsWith('Could not load reports') ? '' : prev));
+      } else if (response.status === 404 && page > 1) {
+        // That page no longer exists (e.g. the last row of the last page was removed): go back one page
+        setPage(p => Math.max(1, p - 1));
+        return;
       } else {
         setPageError(`Could not load reports (HTTP ${response.status}).`);
       }
     } catch (error) {
+      if (requestId !== requestIdRef.current) return;
       console.error("Error fetching reports:", error);
       setPageError('Could not load reports. Check your connection and try again.');
     } finally {
-      lastFetchRef.current = Date.now();
-      inFlightRef.current = false;
-      setIsLoading(false);
-      setIsSyncing(false);
+      if (requestId === requestIdRef.current) {
+        lastFetchRef.current = Date.now();
+        setIsLoading(false);
+        setIsSyncing(false);
+      }
     }
-  }, [token, getAuthHeaders]);
+  }, [token, getAuthHeaders, page, pageSize, serverQueryKey]);
 
-  // ON MOUNT AND WINDOW FOCUS SYNC
+  // Units are loaded once (not on every page change)
+  useEffect(() => {
+    if (!token) return;
+    fetchEmergencyUnits();
+  }, [token, fetchEmergencyUnits]);
+
+  // Reports load on mount and whenever the page, page size or server-side filters change.
+  // Refocusing the tab refreshes the current page, at most once every 30 seconds.
   useEffect(() => {
     if (!token) {
       navigate('/login');
-      return;
+      return undefined;
     }
 
-    const hasCache = Boolean(sessionStorage.getItem(CACHE_KEY_REPORTS));
-    fetchReports(hasCache);
-    fetchEmergencyUnits();
+    fetchReports(hasReportsRef.current);
 
-    // Refocus only refreshes the report list, and at most once every 30 seconds
     const handleFocus = () => {
       if (Date.now() - lastFetchRef.current < 30000) return;
       fetchReports(true);
@@ -358,7 +436,7 @@ export default function ReportsPage() {
     return () => {
       window.removeEventListener('focus', handleFocus);
     };
-  }, [token, navigate, fetchReports, fetchEmergencyUnits]);
+  }, [token, navigate, fetchReports]);
 
   // ISOLATED REFRESH BUTTON HANDLER
   const handleLocalSync = (e) => {
@@ -498,14 +576,12 @@ export default function ReportsPage() {
 
     const updatedReports = reports.map(r => r.id === reportId ? { ...r, ...local } : r);
     setReports(updatedReports);
-    sessionStorage.setItem(CACHE_KEY_REPORTS, JSON.stringify(updatedReports));
     if (selectedReport && selectedReport.id === reportId) {
       setSelectedReport(prev => ({ ...prev, ...local }));
     }
 
     const revert = (message) => {
       setReports(previousReports);
-      sessionStorage.setItem(CACHE_KEY_REPORTS, JSON.stringify(previousReports));
       const original = previousReports.find(r => r.id === reportId);
       if (original) setSelectedReport(prev => (prev && prev.id === reportId ? original : prev));
       setPageError(message);
@@ -693,6 +769,12 @@ export default function ReportsPage() {
     if (sortBy === 'resolved_desc') return new Date(b.resolved_at || 0).getTime() - new Date(a.resolved_at || 0).getTime();
     return 0;
   });
+
+  const filtersActive = Boolean(
+    searchQuery.trim() || statusFilter !== 'All' || categoryFilter !== 'All' ||
+    dateRangeFilter !== 'all_time' || fromDate || toDate
+  );
+  const pagerNote = !SERVER_FILTERS && filtersActive ? 'Search and filters only apply to the rows on this page.' : '';
 
   let modalLat = parseFloat(selectedReport?.latitude);
   let modalLng = parseFloat(selectedReport?.longitude);
@@ -911,6 +993,15 @@ export default function ReportsPage() {
               </tbody>
             </table>
           </div>
+
+          <Pagination
+            page={page}
+            pageSize={pageSize}
+            count={totalCount}
+            note={pagerNote}
+            onPageChange={setPage}
+            onPageSizeChange={(size) => { setPageSize(size); setPage(1); }}
+          />
         </div>
       </div>
 

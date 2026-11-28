@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import AdminLayout from '../components/header';
+import Pagination from '../components/Pagination';
+import { buildUrl, parsePage, DEFAULT_PAGE_SIZE, SERVER_FILTERS } from '../utils/pagination';
 import {
   Megaphone, Plus, Search, Eye, Edit3, Trash2, X,
   Image as ImageIcon, Video, AlertCircle, CheckCircle, Loader2,
@@ -13,15 +15,28 @@ const API_BASE = 'https://api.aksyon.online';
 //const API_BASE = `http://${targetHostname}:8000`;
 
 // CACHE KEYS
-const CACHE_KEY_ANNOUNCEMENTS = 'cache_admin_announcements_v1';
+// v2: the list is paginated ({ count, results }); only page 1 at the default page size is cached
+const CACHE_KEY_ANNOUNCEMENTS = 'cache_admin_announcements_v2';
+
+const readCachedAnnouncements = () => {
+  try {
+    const raw = sessionStorage.getItem(CACHE_KEY_ANNOUNCEMENTS);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && Array.isArray(parsed.results) ? parsed : null;
+  } catch {
+    return null;
+  }
+};
 
 export default function AnnouncementPage() {
   const navigate = useNavigate();
 
-  const [announcements, setAnnouncements] = useState(() => {
-    const cached = sessionStorage.getItem(CACHE_KEY_ANNOUNCEMENTS);
-    return cached ? JSON.parse(cached) : [];
-  });
+  const [cachedFirstPage] = useState(readCachedAnnouncements);
+  const [announcements, setAnnouncements] = useState(cachedFirstPage?.results || []);
+  const [totalCount, setTotalCount] = useState(cachedFirstPage?.count || 0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [loading, setLoading] = useState(() => announcements.length === 0);
   const [isSyncing, setIsSyncing] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
@@ -30,8 +45,8 @@ export default function AnnouncementPage() {
   // time the list size changed (first load, publish, delete) a NEW function was created, the
   // mount effect re-ran, and the whole list was fetched a second time.
   const hasAnnouncementsRef = useRef(announcements.length > 0);
-  const inFlightRef = useRef(false);
-  const queuedRef = useRef(false);
+  const requestIdRef = useRef(0);          // only the newest request may update the table
+  const lastQueryKeyRef = useRef('{}');
   const lastFetchRef = useRef(0);
 
   // Modals
@@ -76,54 +91,79 @@ export default function AnnouncementPage() {
     return headers;
   }, []);
 
-  // GET /api/announcements/admin/
-  // force=true is used after publish/delete: if a fetch is already running, one more fetch is
-  // queued to run right after it, so the list is never left stale.
-  const fetchAnnouncements = useCallback(async (silent = false, force = false) => {
-    if (inFlightRef.current) {
-      if (force) queuedRef.current = true;
-      return;
+  // Debounce the search box before it is sent to the server
+  useEffect(() => {
+    if (!SERVER_FILTERS) return undefined;
+    const timer = setTimeout(() => setDebouncedSearch(searchTerm), 400);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  // Query parameters sent to the server. Empty while SERVER_FILTERS is off, so typing in the search box
+  // does not call the API (the search then only narrows the rows already loaded).
+  //   search
+  const serverQuery = useMemo(() => {
+    if (!SERVER_FILTERS) return {};
+    return debouncedSearch.trim() ? { search: debouncedSearch.trim() } : {};
+  }, [debouncedSearch]);
+  const serverQueryKey = JSON.stringify(serverQuery);
+
+  // GET /api/announcements/admin/?page=&page_size=   (server-side pagination: { count, results })
+  const fetchAnnouncements = useCallback(async (silent = false) => {
+    // A changed server-side filter restarts from page 1. This call is skipped; the page change triggers the next one.
+    if (lastQueryKeyRef.current !== serverQueryKey) {
+      lastQueryKeyRef.current = serverQueryKey;
+      if (page !== 1) {
+        setPage(1);
+        return;
+      }
     }
-    inFlightRef.current = true;
 
-    const loadOnce = async (isSilent) => {
-      try {
-        if (!isSilent && !hasAnnouncementsRef.current) setLoading(true);
-        setIsSyncing(true);
+    const requestId = ++requestIdRef.current;
 
-        const res = await fetch(`${API_BASE}/api/announcements/admin/`, {
-          headers: getAuthHeaders(),
-        });
+    try {
+      if (!silent && !hasAnnouncementsRef.current) setLoading(true);
+      setIsSyncing(true);
 
-        if (!res.ok) throw new Error(`HTTP error ${res.status}`);
-        const data = await res.json();
-        const rawList = Array.isArray(data) ? data : data.results || [];
+      const url = buildUrl(`${API_BASE}/api/announcements/admin/`, {
+        ...JSON.parse(serverQueryKey),
+        page,
+        page_size: pageSize
+      });
+      const res = await fetch(url, { headers: getAuthHeaders() });
+      if (requestId !== requestIdRef.current) return;
 
-        hasAnnouncementsRef.current = true;
-        setAnnouncements(rawList);
+      if (res.status === 404 && page > 1) {
+        // That page no longer exists (e.g. the last announcement of the last page was deleted): go back one page
+        setPage((p) => Math.max(1, p - 1));
+        return;
+      }
+
+      if (!res.ok) throw new Error(`HTTP error ${res.status}`);
+      const parsed = parsePage(await res.json());
+      if (requestId !== requestIdRef.current) return;
+
+      hasAnnouncementsRef.current = true;
+      setAnnouncements(parsed.results);
+      setTotalCount(parsed.count);
+      if (page === 1 && pageSize === DEFAULT_PAGE_SIZE && serverQueryKey === '{}') {
         try {
-          sessionStorage.setItem(CACHE_KEY_ANNOUNCEMENTS, JSON.stringify(rawList));
+          sessionStorage.setItem(CACHE_KEY_ANNOUNCEMENTS, JSON.stringify({ count: parsed.count, results: parsed.results }));
         } catch {
           /* storage unavailable - ignore */
         }
-      } catch (err) {
-        console.error('Fetch announcements failure:', err);
-        setFeedback({ error: 'Failed to fetch announcements. Verify credentials and barangay.', success: '' });
       }
-    };
-
-    try {
-      do {
-        queuedRef.current = false;
-        await loadOnce(silent);
-      } while (queuedRef.current);
+    } catch (err) {
+      if (requestId !== requestIdRef.current) return;
+      console.error('Fetch announcements failure:', err);
+      setFeedback({ error: 'Failed to fetch announcements. Verify credentials and barangay.', success: '' });
     } finally {
-      lastFetchRef.current = Date.now();
-      inFlightRef.current = false;
-      setLoading(false);
-      setIsSyncing(false);
+      if (requestId === requestIdRef.current) {
+        lastFetchRef.current = Date.now();
+        setLoading(false);
+        setIsSyncing(false);
+      }
     }
-  }, [getAuthHeaders]);
+  }, [getAuthHeaders, page, pageSize, serverQueryKey]);
 
   // ON MOUNT AND WINDOW FOCUS SYNC (NO POLLING INTERVAL)
   useEffect(() => {
@@ -166,6 +206,8 @@ export default function AnnouncementPage() {
       );
     });
   }, [announcements, searchTerm]);
+
+  const pagerNote = !SERVER_FILTERS && searchTerm.trim() ? 'The search only applies to the rows on this page.' : '';
 
   const handleOpenForm = (announcement = null) => {
     if (announcement) {
@@ -318,7 +360,11 @@ export default function AnnouncementPage() {
       });
       setIsFormModalOpen(false);
       setSelectedAnnouncement(null);
-      await fetchAnnouncements(true, true);
+      if (!isEditing && page !== 1) {
+        setPage(1); // the new announcement is the newest one: show page 1 (the page change reloads the list)
+      } else {
+        await fetchAnnouncements(true);
+      }
     } catch (err) {
       console.error('Submit form error:', err);
       setFeedback({ error: err.message || 'Operation failed.', success: '' });
@@ -360,7 +406,7 @@ export default function AnnouncementPage() {
       setFeedback({ error: '', success: 'Announcement deleted successfully.' });
       setIsDetailModalOpen(false);
       setSelectedAnnouncement(null);
-      fetchAnnouncements(true, true);
+      fetchAnnouncements(true);
     } catch (err) {
       setFeedback({ error: 'Failed to delete record.', success: '' });
     } finally {
@@ -393,7 +439,7 @@ export default function AnnouncementPage() {
             <h1 className="font-black text-xl sm:text-2xl text-gray-900">Public Announcements Directory</h1>
           </div>
           <span className="text-xs sm:text-sm text-gray-900 font-black">
-            {filteredAnnouncements.length} Announcement
+            {totalCount} {totalCount === 1 ? 'Announcement' : 'Announcements'}
           </span>
         </div>
         
@@ -514,6 +560,15 @@ export default function AnnouncementPage() {
               </tbody>
             </table>
           </div>
+
+          <Pagination
+            page={page}
+            pageSize={pageSize}
+            count={totalCount}
+            note={pagerNote}
+            onPageChange={setPage}
+            onPageSizeChange={(size) => { setPageSize(size); setPage(1); }}
+          />
         </div>
 
         {/* Modal: View Details */}

@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import AdminLayout from '../components/header';
+import Pagination from '../components/Pagination';
+import { DEFAULT_PAGE_SIZE } from '../utils/pagination';
 import {
   Database,
   CloudUpload,
@@ -106,6 +108,11 @@ export default function BackupsPage() {
   const [feedback, setFeedback] = useState({ error: '', success: '' });
 
   const listInFlightRef = useRef(false);
+
+  // The backend returns the whole backup list in one response (it is not paginated),
+  // so the table is paged in the browser.
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
 
   // Create backup modal (a description is now required by the backend)
   const [confirmModalOpen, setConfirmModalOpen] = useState(false);
@@ -213,6 +220,7 @@ export default function BackupsPage() {
       const filename = data.backup?.filename || '';
       setConfirmModalOpen(false);
       setCreateDescription('');
+      setPage(1); // the new backup is the newest one
       setFeedback({
         error: '',
         success: `Backup created successfully${filename ? ` (${filename})` : ''}. The audit log CSV was saved with it.`
@@ -358,6 +366,10 @@ export default function BackupsPage() {
     }
   };
 
+  const totalPages = Math.max(1, Math.ceil(backupHistory.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const visibleBackups = backupHistory.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+
   return (
     <AdminLayout>
       <div className="p-4 sm:p-6 lg:p-8 h-full overflow-y-auto bg-[#f3f4f6] font-sans text-gray-800 flex flex-col space-y-6">
@@ -466,7 +478,7 @@ export default function BackupsPage() {
                     </td>
                   </tr>
                 ) : (
-                  backupHistory.map((item, index) => (
+                  visibleBackups.map((item, index) => (
                     <tr key={item.filename || index} className="hover:bg-gray-50/80 transition-colors">
                       <td className="py-4 px-6">
                         <div className="flex items-center gap-2 font-bold text-gray-900 break-all">
@@ -537,6 +549,14 @@ export default function BackupsPage() {
               </tbody>
             </table>
           </div>
+
+          <Pagination
+            page={currentPage}
+            pageSize={pageSize}
+            count={backupHistory.length}
+            onPageChange={setPage}
+            onPageSizeChange={(size) => { setPageSize(size); setPage(1); }}
+          />
         </div>
 
       </div>

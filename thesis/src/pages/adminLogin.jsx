@@ -96,7 +96,7 @@ export default function AdminLogin() {
         // If MeView serializer omitted `role` and `assigned_barangay`, verify role via backend permission classes
         if (!isSuper && !isRegularAdmin) {
           try {
-            const adminCheckRes = await fetch(`${API_BASE}/api/users/admin/`, {
+            const adminCheckRes = await fetch(`${API_BASE}/api/users/admin/?page_size=1`, {
               headers: {
                 'Content-Type': 'application/json',
                 Authorization: `Token ${token}`,
@@ -106,7 +106,7 @@ export default function AdminLogin() {
               isRegularAdmin = true;
             } else {
               // Check if Privileged Admin endpoint allows access (IsPrivilegedAdmin)
-              const privCheckRes = await fetch(`${API_BASE}/api/users/privileged-admin/`, {
+              const privCheckRes = await fetch(`${API_BASE}/api/users/privileged-admin/?page_size=1`, {
                 headers: {
                   'Content-Type': 'application/json',
                   Authorization: `Token ${token}`,

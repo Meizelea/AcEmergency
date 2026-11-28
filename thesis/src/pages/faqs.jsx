@@ -22,6 +22,12 @@ const FAQS = [
     a: 'Reports and potential duplicates are limited to the barangay assigned to your admin account. Reports from other barangays are not shown.'
   },
 
+  {
+    category: 'General',
+    q: 'Why do the tables show only some of the records?',
+    a: 'Long lists are loaded one page at a time to keep the system fast. Use the page numbers at the bottom of a table to move between pages, and the Rows menu to show 10, 25 or 50 rows per page. The total number of records is shown next to the page numbers. The search box and filters work on the rows of the page you are viewing, so use the page numbers to look through the other pages.'
+  },
+
   /* ------------------------------- REPORTS ------------------------------- */
   {
     category: 'Reports',
@@ -115,7 +121,7 @@ const FAQS = [
   {
     category: 'Analytics',
     q: 'What are DBSCAN clusters and noise?',
-    a: 'DBSCAN groups reports that happened close together into hotspots: reports within 500 meters of each other, with at least 2 reports in a group. Reports that do not belong to any group are called noise. The map opens centered on the middle of your barangay; click a cluster to zoom to it and see its coordinates.'
+    a: 'DBSCAN groups reports that happened close together into hotspots: reports within 200 meters of each other, with at least 3 reports in a group. Reports that do not belong to any group are called noise. The map opens centered on the middle of your barangay; click a cluster to zoom to it and see its coordinates.'
   },
   {
     category: 'Analytics',

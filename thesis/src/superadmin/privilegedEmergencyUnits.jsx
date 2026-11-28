@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 
 import AdminLayout from '../components/header';
+import { fetchAllPages } from '../utils/pagination';
 
 const API_BASE = 'https://api.aksyon.online';
 const EMERGENCY_UNITS_URL = `${API_BASE}/api/emergency-units/`;
@@ -79,10 +80,11 @@ export default function PrivilegedEmergencyUnitsPage() {
     setIsSyncing(true);
 
     try {
-      const res = await fetch(EMERGENCY_UNITS_URL, { headers: getAuthHeaders() });
+      // The list is short, so every page is loaded (50 rows per request)
+      const result = await fetchAllPages(EMERGENCY_UNITS_URL, { headers: getAuthHeaders() });
+      const res = { ok: result.ok, status: result.status };
       if (res.ok) {
-        const data = await res.json();
-        const rawList = Array.isArray(data) ? data : (data?.results || []);
+        const rawList = result.results;
         hasUnitsRef.current = true;
         setUnits(rawList);
         localStorage.setItem(CACHE_KEY_UNITS, JSON.stringify(rawList));

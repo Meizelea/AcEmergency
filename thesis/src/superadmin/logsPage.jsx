@@ -7,6 +7,11 @@ import {
 
 import AdminLayout from '../components/header';
 import DateRangeFilter from '../components/DateRangeFilter';
+import Pagination from '../components/Pagination';
+import {
+  buildUrl, parsePage, getDateRangeParams,
+  DEFAULT_PAGE_SIZE, SERVER_FILTERS
+} from '../utils/pagination';
 
 const getApiBaseUrl = () => {
   if (import.meta.env.VITE_API_URL) {
@@ -21,9 +26,27 @@ const API_BASE = getApiBaseUrl();
 // If the route differs on the backend, change it here: it is the only place it is used.
 const AUDIT_LOGS_URL = `${API_BASE}/api/audit-logs/`;
 
-const CACHE_KEY_LOGS = 'cache_admin_audit_logs_v1';
-const PAGE_SIZE = 25;
-const MAX_PAGES = 50; // safety cap if the backend ever paginates the list
+// v2: the list is paginated ({ count, results }); only page 1 at the default page size is cached
+const CACHE_KEY_LOGS = 'cache_admin_audit_logs_v2';
+
+// Dropdown choices known from the backend. The filter dropdowns also learn new values from every page
+// that is loaded, because only the current page is in memory.
+const KNOWN_ACTIONS = [
+  'ANNOUNCEMENT_CREATED', 'ANNOUNCEMENT_UPDATED', 'ANNOUNCEMENT_DELETED',
+  'EMERGENCY_UNIT_CREATED', 'EMERGENCY_UNIT_UPDATED', 'EMERGENCY_UNIT_DELETED',
+  'REPORT_STATUS_UPDATED', 'DATABASE_BACKUP_CREATED', 'DATABASE_BACKUP_RESTORED'
+];
+const KNOWN_TARGETS = ['Announcement', 'DatabaseBackup', 'EmergencyUnit', 'Report', 'User'];
+
+const readCachedLogs = () => {
+  try {
+    const raw = sessionStorage.getItem(CACHE_KEY_LOGS);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && Array.isArray(parsed.results) ? parsed : null;
+  } catch {
+    return null;
+  }
+};
 
 /* ---------------------------------- helpers ---------------------------------- */
 
@@ -132,14 +155,12 @@ const DetailRow = ({ label, children, last = false }) => (
 export default function LogsPage() {
   const navigate = useNavigate();
 
-  const [logs, setLogs] = useState(() => {
-    try {
-      const cached = sessionStorage.getItem(CACHE_KEY_LOGS);
-      return cached ? JSON.parse(cached) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [cachedFirstPage] = useState(readCachedLogs);
+  const [logs, setLogs] = useState(cachedFirstPage?.results || []);
+  const [totalCount, setTotalCount] = useState(cachedFirstPage?.count || 0);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [knownOptions, setKnownOptions] = useState({ actions: KNOWN_ACTIONS, barangays: [], targets: KNOWN_TARGETS });
 
   const [isLoading, setIsLoading] = useState(() => logs.length === 0);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -147,7 +168,8 @@ export default function LogsPage() {
 
   // Refs keep fetchLogs stable and prevent overlapping requests
   const hasLogsRef = useRef(logs.length > 0);
-  const inFlightRef = useRef(false);
+  const requestIdRef = useRef(0);          // only the newest request may update the table
+  const lastQueryKeyRef = useRef('{}');
 
   // Search, filters, sorting, paging
   const [searchQuery, setSearchQuery] = useState('');
@@ -163,7 +185,31 @@ export default function LogsPage() {
 
   const [selectedLog, setSelectedLog] = useState(null);
 
-  // GET /api/audit-logs/ (follows pagination if the backend ever enables it)
+  // Debounce the search box before it is sent to the server
+  useEffect(() => {
+    if (!SERVER_FILTERS) return undefined;
+    const timer = setTimeout(() => setDebouncedSearch(searchQuery), 400);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  // Query parameters sent to the server. Empty while SERVER_FILTERS is off, so changing a filter
+  // does not call the API (search and filters then only narrow the rows already loaded).
+  //   search, action, actor_role, barangay, target_type, created_from, created_to, ordering
+  const serverQuery = useMemo(() => {
+    if (!SERVER_FILTERS) return {};
+    const query = {};
+    if (debouncedSearch.trim()) query.search = debouncedSearch.trim();
+    if (actionFilter !== 'All') query.action = actionFilter;
+    if (roleFilter !== 'All') query.actor_role = roleFilter;
+    if (barangayFilter !== 'All') query.barangay = barangayFilter;
+    if (targetFilter !== 'All') query.target_type = targetFilter;
+    Object.assign(query, getDateRangeParams(dateRangeFilter, fromDate, toDate));
+    query.ordering = sortOrder === 'asc' ? 'created_at' : '-created_at';
+    return query;
+  }, [debouncedSearch, actionFilter, roleFilter, barangayFilter, targetFilter, dateRangeFilter, fromDate, toDate, sortOrder]);
+  const serverQueryKey = JSON.stringify(serverQuery);
+
+  // GET /api/audit-logs/?page=&page_size=   (server-side pagination: { count, results })
   const fetchLogs = useCallback(async (silent = false) => {
     const token = (localStorage.getItem('ac_token') || '').replace(/^(Token|Bearer)\s+/i, '').trim();
     if (!token) {
@@ -171,72 +217,72 @@ export default function LogsPage() {
       return;
     }
 
-    if (inFlightRef.current) return;
-    inFlightRef.current = true;
+    // A changed server-side filter restarts from page 1. This call is skipped; the page change triggers the next one.
+    if (lastQueryKeyRef.current !== serverQueryKey) {
+      lastQueryKeyRef.current = serverQueryKey;
+      if (page !== 1) {
+        setPage(1);
+        return;
+      }
+    }
 
+    const requestId = ++requestIdRef.current;
     if (!silent && !hasLogsRef.current) setIsLoading(true);
     setIsSyncing(true);
 
     try {
-      let url = AUDIT_LOGS_URL;
-      const all = [];
-      let failedStatus = null;
+      const url = buildUrl(AUDIT_LOGS_URL, {
+        ...JSON.parse(serverQueryKey),
+        page,
+        page_size: pageSize
+      });
+      const res = await fetch(url, {
+        headers: { 'Content-Type': 'application/json', Authorization: `Token ${token}` }
+      });
+      if (requestId !== requestIdRef.current) return;
 
-      for (let i = 0; url && i < MAX_PAGES; i++) {
-        const res = await fetch(url, {
-          headers: { 'Content-Type': 'application/json', Authorization: `Token ${token}` }
-        });
+      if (res.ok) {
+        const parsed = parsePage(await res.json());
+        if (requestId !== requestIdRef.current) return;
 
-        if (!res.ok) {
-          failedStatus = res.status;
-          break;
-        }
-
-        const data = await res.json();
-        if (Array.isArray(data)) {
-          all.push(...data);
-          url = null;
-        } else {
-          all.push(...(data.results || []));
-          if (data.next) {
-            // Rebuild the "next" link on API_BASE to avoid http/https host mismatches
-            const next = new URL(data.next, API_BASE);
-            url = `${API_BASE}${next.pathname}${next.search}`;
-          } else {
-            url = null;
+        hasLogsRef.current = true;
+        setLogs(parsed.results);
+        setTotalCount(parsed.count);
+        setError('');
+        if (page === 1 && pageSize === DEFAULT_PAGE_SIZE && serverQueryKey === '{}') {
+          try {
+            sessionStorage.setItem(CACHE_KEY_LOGS, JSON.stringify({ count: parsed.count, results: parsed.results }));
+          } catch {
+            /* storage unavailable - ignore */
           }
         }
-      }
-
-      if (failedStatus === 401) {
+      } else if (res.status === 404 && page > 1) {
+        // That page no longer exists: go back one page
+        setPage((p) => Math.max(1, p - 1));
+        return;
+      } else if (res.status === 401) {
         setError('Your session has expired. Please log in again.');
-      } else if (failedStatus === 403) {
+      } else if (res.status === 403) {
         setError('Only privileged administrators can view the event logs.');
-      } else if (failedStatus === 404) {
+      } else if (res.status === 404) {
         setError('The audit log endpoint was not found (404). Check AUDIT_LOGS_URL in logsPage.jsx.');
-      } else if (failedStatus) {
-        setError(`Could not load the event logs (HTTP ${failedStatus}).`);
       } else {
-        hasLogsRef.current = true;
-        setLogs(all);
-        setError('');
-        try {
-          sessionStorage.setItem(CACHE_KEY_LOGS, JSON.stringify(all));
-        } catch {
-          /* storage unavailable or too large - ignore */
-        }
+        setError(`Could not load the event logs (HTTP ${res.status}).`);
       }
     } catch (err) {
+      if (requestId !== requestIdRef.current) return;
       console.error('Failed to load audit logs:', err);
       setError('Could not reach the server. Check your connection and try again.');
     } finally {
-      inFlightRef.current = false;
-      setIsLoading(false);
-      setIsSyncing(false);
+      if (requestId === requestIdRef.current) {
+        setIsLoading(false);
+        setIsSyncing(false);
+      }
     }
-  }, [navigate]);
+  }, [navigate, page, pageSize, serverQueryKey]);
 
-  // Load once on mount (use the Refresh button to reload; no focus or interval polling)
+  // Load on mount and whenever the page, page size or server-side filters change
+  // (use the Refresh button to reload; no focus or interval polling)
   useEffect(() => {
     const token = localStorage.getItem('ac_token');
     let user = {};
@@ -257,23 +303,37 @@ export default function LogsPage() {
       return;
     }
 
-    fetchLogs(logs.length > 0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    fetchLogs(hasLogsRef.current);
   }, [navigate, fetchLogs]);
 
-  // Dropdown options are built from the data itself
-  const actionOptions = useMemo(
-    () => [...new Set(logs.map((l) => l.action).filter(Boolean))].sort(),
-    [logs]
-  );
-  const barangayOptions = useMemo(
-    () => [...new Set(logs.map((l) => l.barangay).filter(Boolean))].sort(),
-    [logs]
-  );
-  const targetOptions = useMemo(
-    () => [...new Set(logs.map((l) => l.target_type).filter(Boolean))].sort(),
-    [logs]
-  );
+  // Dropdown options: the known values plus anything seen on the pages loaded so far
+  useEffect(() => {
+    setKnownOptions((prev) => {
+      const merge = (list, values) => {
+        const set = new Set(list);
+        let changed = false;
+        values.forEach((v) => {
+          if (v && !set.has(v)) {
+            set.add(v);
+            changed = true;
+          }
+        });
+        return changed ? [...set].sort() : list;
+      };
+      const next = {
+        actions: merge(prev.actions, logs.map((l) => l.action)),
+        barangays: merge(prev.barangays, logs.map((l) => l.barangay)),
+        targets: merge(prev.targets, logs.map((l) => l.target_type))
+      };
+      return next.actions === prev.actions && next.barangays === prev.barangays && next.targets === prev.targets
+        ? prev
+        : next;
+    });
+  }, [logs]);
+
+  const actionOptions = knownOptions.actions;
+  const barangayOptions = knownOptions.barangays;
+  const targetOptions = knownOptions.targets;
 
   const filteredLogs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -333,15 +393,13 @@ export default function LogsPage() {
       });
   }, [logs, searchQuery, actionFilter, roleFilter, barangayFilter, targetFilter, dateRangeFilter, fromDate, toDate, sortOrder]);
 
-  // Back to page 1 whenever the filters change
-  useEffect(() => {
-    setPage(1);
-  }, [searchQuery, actionFilter, roleFilter, barangayFilter, targetFilter, dateRangeFilter, fromDate, toDate, sortOrder]);
-
-  const totalPages = Math.max(1, Math.ceil(filteredLogs.length / PAGE_SIZE));
-  const currentPage = Math.min(page, totalPages);
-  const pageStart = (currentPage - 1) * PAGE_SIZE;
-  const visibleLogs = filteredLogs.slice(pageStart, pageStart + PAGE_SIZE);
+  // The server returns one page at a time; search, filters and sorting narrow the rows of that page
+  const visibleLogs = filteredLogs;
+  const filtersActive = Boolean(
+    searchQuery.trim() || actionFilter !== 'All' || roleFilter !== 'All' || barangayFilter !== 'All' ||
+    targetFilter !== 'All' || dateRangeFilter !== 'all_time' || fromDate || toDate
+  );
+  const pagerNote = !SERVER_FILTERS && filtersActive ? 'Search and filters only apply to the rows on this page.' : '';
 
   const handleRefresh = (e) => {
     e.stopPropagation();
@@ -367,10 +425,7 @@ export default function LogsPage() {
             </div>
           </div>
           <span className="text-xs sm:text-sm text-gray-900 font-black">
-            {filteredLogs.length} {filteredLogs.length === 1 ? 'Entry' : 'Entries'}
-            {filteredLogs.length !== logs.length && (
-              <span className="text-gray-400 font-bold"> of {logs.length}</span>
-            )}
+            {totalCount} {totalCount === 1 ? 'Entry' : 'Entries'}
           </span>
         </div>
 
@@ -572,36 +627,14 @@ export default function LogsPage() {
           </div>
 
           {/* PAGINATION */}
-          <div className="px-4 sm:px-5 py-3 border-t border-gray-100 bg-gray-50/50 flex items-center justify-between gap-3 shrink-0">
-            <span className="text-[11px] text-gray-500 font-bold">
-              {filteredLogs.length === 0
-                ? 'No entries'
-                : `Showing ${pageStart + 1}-${Math.min(pageStart + PAGE_SIZE, filteredLogs.length)} of ${filteredLogs.length}`}
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setPage(Math.max(1, currentPage - 1))}
-                disabled={currentPage <= 1}
-                className="p-1.5 bg-white border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50 transition-all active:scale-95 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                title="Previous page"
-              >
-                <ChevronLeft size={16} />
-              </button>
-              <span className="text-[11px] font-black text-gray-700">
-                Page {currentPage} of {totalPages}
-              </span>
-              <button
-                type="button"
-                onClick={() => setPage(Math.min(totalPages, currentPage + 1))}
-                disabled={currentPage >= totalPages}
-                className="p-1.5 bg-white border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50 transition-all active:scale-95 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                title="Next page"
-              >
-                <ChevronRight size={16} />
-              </button>
-            </div>
-          </div>
+          <Pagination
+            page={page}
+            pageSize={pageSize}
+            count={totalCount}
+            note={pagerNote}
+            onPageChange={setPage}
+            onPageSizeChange={(size) => { setPageSize(size); setPage(1); }}
+          />
         </div>
       </div>
 

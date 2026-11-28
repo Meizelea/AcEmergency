@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 
 import AdminLayout from '../components/header';
+import { fetchAllPages } from '../utils/pagination';
 
 const getApiBaseUrl = () => {
   if (import.meta.env.VITE_API_URL) {
@@ -59,8 +60,7 @@ export default function EmergencyUnitsPage() {
     }
   };
 
-  // GET /api/emergency-units/  (the only real route; the old /public/ URLs do not exist
-  // on the backend, so every attempt at them was a wasted 404/401 request)
+  // GET /api/emergency-units/?page_size=50 (all pages)
   const fetchEmergencyUnits = useCallback(async (silent = false) => {
     const cleanToken = (localStorage.getItem('ac_token') || '').replace(/^(Token|Bearer)\s+/i, '').trim();
     if (!cleanToken) {
@@ -75,16 +75,17 @@ export default function EmergencyUnitsPage() {
     setIsSyncing(true);
 
     try {
-      const res = await fetch(`${API_BASE_URL}/api/emergency-units/`, {
+      // The directory is short, so every page is loaded (50 rows per request)
+      const result = await fetchAllPages(`${API_BASE_URL}/api/emergency-units/`, {
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Token ${cleanToken}`
         }
       });
+      const res = { ok: result.ok, status: result.status };
 
       if (res.ok) {
-        const data = await res.json();
-        const list = Array.isArray(data) ? data : (data?.results || data?.data || []);
+        const list = result.results;
         hasUnitsRef.current = true;
         setUnits(list);
         try {

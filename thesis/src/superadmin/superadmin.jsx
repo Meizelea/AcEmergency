@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 
 import AdminLayout from '../components/header';
+import { fetchAllPages } from '../utils/pagination';
 
 // Full list of all 33 Barangays matching core/choices.py Barangay TextChoices
 export const ANGELES_BARANGAYS = [
@@ -271,24 +272,24 @@ export default function SuperAdminPage() {
     setSessionExpired(false);
 
     try {
-      let res = await authFetch(`${API_BASE}/api/users/privileged-admin/`);
+      // The roster is short (at most one admin per barangay), so every page is loaded (50 rows per request)
+      let result = await fetchAllPages(`${API_BASE}/api/users/privileged-admin/`, {}, { pageSize: 50, maxPages: 10 }, authFetch);
 
-      if (res && res.status === 404) {
-        res = await authFetch(`${API_BASE}/api/users/admin/`);
+      if (result.status === 404) {
+        result = await fetchAllPages(`${API_BASE}/api/users/admin/`, {}, { pageSize: 50, maxPages: 10 }, authFetch);
       }
 
-      if (res && res.status === 403) {
+      if (result.status === 403) {
         setPermissionDenied(true);
         return;
       }
 
-      if (!res || !res.ok) {
-        await reportFailure(res, 'Failed to load the admin roster');
+      if (!result.ok) {
+        await reportFailure(result.response, 'Failed to load the admin roster');
         return;
       }
 
-      const data = await res.json();
-      const userList = Array.isArray(data) ? data : (data?.results || []);
+      const userList = result.results;
 
       const barangayAdmins = userList.filter((u) => {
         const isPrivileged =

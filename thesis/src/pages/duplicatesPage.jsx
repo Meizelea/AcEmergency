@@ -89,7 +89,8 @@ export default function DuplicatesPage() {
     else if (sessionStorage.getItem(CACHE_KEY_DUPLICATES) === null) setIsLoading(true);
 
     try {
-      let url = `${API_BASE_URL}${DUPLICATES_URL}`;
+      // 50 pairs per request (the backend maximum) instead of the default 10: 5x fewer requests
+    let url = `${API_BASE_URL}${DUPLICATES_URL}?page_size=50`;
       const all = [];
       let failed = null;
 
