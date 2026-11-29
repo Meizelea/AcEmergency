@@ -13,7 +13,7 @@ import AdminLayout from '../components/header';
 import DateRangeFilter from '../components/DateRangeFilter';
 import Pagination from '../components/Pagination';
 import {
-  buildUrl, parsePage, fetchAllPages, getDateRangeParams,
+  buildUrl, parsePage, getDateRangeParams,
   DEFAULT_PAGE_SIZE, SERVER_FILTERS
 } from '../utils/pagination';
 
@@ -29,12 +29,12 @@ const API_BASE_URL = getApiBaseUrl();
 // CACHE KEYS
 // v14: the list is paginated ({ count, results }); only page 1 at the default page size is cached
 const CACHE_KEY_REPORTS = 'cache_admin_reports_v14';
-const CACHE_KEY_UNITS = 'cache_admin_units_v2';
 
 // Remove caches left behind by older versions of this page.
 try {
   ['cache_admin_reports_v12', 'cache_admin_reports_v13', 'cache_admin_users_map_v10', 'cache_admin_users_map_v11', 'cache_admin_phones_map_v1']
     .forEach((key) => sessionStorage.removeItem(key));
+  localStorage.removeItem('cache_admin_units_v2'); // the emergency units list is no longer loaded on this page
 } catch {
   /* ignore */
 }
@@ -62,17 +62,6 @@ export const ANGELES_BARANGAYS = [
   "Claro M. Recto"
 ];
 
-function calculateHaversineDistance(lat1, lon1, lat2, lon2) {
-  const R = 6371;
-  const dLat = (lat2 - lat1) * Math.PI / 180;
-  const dLon = (lon2 - lon1) * Math.PI / 180;
-  const a = 
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return R * c;
-}
-
 const CATEGORY_MAP = {
   'road_accident': 'Road Accident',
   'fire': 'Fire',
@@ -82,18 +71,6 @@ const CATEGORY_MAP = {
   'infrastructure_hazard': 'Infrastructure Hazard',
   'public_safety': 'Public Safety Incident',
   'other': 'Other'
-};
-
-// Must match EmergencyUnit.unit_type values on the backend: hospital | police | fire
-const CATEGORY_UNIT_TYPES = {
-  'Road Accident': ['hospital', 'police'],
-  'Fire': ['fire'],
-  'Medical Emergency': ['hospital'],
-  'Public Safety Incident': ['police'],
-  // No dedicated unit type exists for these, so the nearest active unit is used
-  'Flooding and Natural Hazards': [],
-  'Infrastructure Hazard': [],
-  'Other': []
 };
 
 const STATUS_API = { Pending: 'pending', Ongoing: 'ongoing', Resolved: 'resolved', Dismissed: 'dismissed' };
@@ -186,11 +163,6 @@ export default function ReportsPage() {
   const [totalCount, setTotalCount] = useState(cachedFirstPage?.count || 0);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
-
-  const [emergencyUnits, setEmergencyUnits] = useState(() => {
-    const cached = localStorage.getItem(CACHE_KEY_UNITS);
-    return cached ? JSON.parse(cached) : [];
-  });
 
   const [isLoading, setIsLoading] = useState(() => reports.length === 0);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -311,22 +283,6 @@ export default function ReportsPage() {
     return 'Exact address not specified';
   };
 
-  // The nearest-responder calculation needs EVERY unit, so all pages are loaded (50 per request)
-  const fetchEmergencyUnits = useCallback(async () => {
-    try {
-      const result = await fetchAllPages(`${API_BASE_URL}/api/emergency-units/`, {
-        method: 'GET',
-        headers: getAuthHeaders()
-      });
-      if (result.ok) {
-        setEmergencyUnits(result.results);
-        localStorage.setItem(CACHE_KEY_UNITS, JSON.stringify(result.results));
-      }
-    } catch (error) {
-      console.error("Error fetching emergency units:", error);
-    }
-  }, [getAuthHeaders]);
-
   // Debounce the search box before it is sent to the server
   useEffect(() => {
     if (!SERVER_FILTERS) return undefined;
@@ -411,12 +367,6 @@ export default function ReportsPage() {
     }
   }, [token, getAuthHeaders, page, pageSize, serverQueryKey]);
 
-  // Units are loaded once (not on every page change)
-  useEffect(() => {
-    if (!token) return;
-    fetchEmergencyUnits();
-  }, [token, fetchEmergencyUnits]);
-
   // Reports load on mount and whenever the page, page size or server-side filters change.
   // Refocusing the tab refreshes the current page, at most once every 30 seconds.
   useEffect(() => {
@@ -446,56 +396,14 @@ export default function ReportsPage() {
     fetchReports(false);
   };
 
+  // GET /api/reports/admin/ already returns the nearest ACTIVE emergency unit (nearest_responder) and its
+  // distance in km (distance_km) for every report, so the emergency units list is not requested here.
   const getNearestResponderText = (report) => {
-    if (!report) return 'N/A';
+    const unit = report?.nearest_responder;
+    if (!unit) return 'N/A';
 
-    // The backend's nearest_responder ignores the report category (it just picks the
-    // closest active unit), so the nearest responder is computed here instead.
-    let reportLat = parseFloat(report.latitude);
-    let reportLng = parseFloat(report.longitude);
-
-    if (isNaN(reportLat) || isNaN(reportLng)) {
-      const fallback = barangayCoordsFallback[report.barangay || report.location] || [15.1320, 120.5950];
-      reportLat = fallback[0];
-      reportLng = fallback[1];
-    }
-
-    const pool = emergencyUnits.filter(u => {
-      const uLat = parseFloat(u.latitude);
-      const uLng = parseFloat(u.longitude);
-      return u.is_active !== false && !isNaN(uLat) && !isNaN(uLng) && uLat !== 0 && uLng !== 0;
-    });
-
-    if (pool.length === 0) return 'N/A';
-
-    const allowedTypes = CATEGORY_UNIT_TYPES[getCategoryName(report)] || [];
-
-    let candidates = pool;
-    if (allowedTypes.length > 0) {
-      candidates = pool.filter(u =>
-        allowedTypes.includes(String(u.unit_type || u.type || '').toLowerCase())
-      );
-      // Don't silently fall back to the wrong kind of unit
-      if (candidates.length === 0) return 'No matching responder available';
-    }
-
-    let nearestUnit = null;
-    let minDistance = Infinity;
-
-    candidates.forEach(unit => {
-      const dist = calculateHaversineDistance(
-        reportLat,
-        reportLng,
-        parseFloat(unit.latitude),
-        parseFloat(unit.longitude)
-      );
-      if (dist < minDistance) {
-        minDistance = dist;
-        nearestUnit = unit;
-      }
-    });
-
-    return `${nearestUnit.name || 'Emergency Unit'} (${minDistance.toFixed(2)} km)`;
+    const km = Number(report.distance_km);
+    return `${unit.name || 'Emergency Unit'}${Number.isFinite(km) ? ` (${km.toFixed(2)} km)` : ''}`;
   };
 
   // GET /api/reports/admin/<id>/ returns the resident and fresh signed media URLs. The list endpoint
