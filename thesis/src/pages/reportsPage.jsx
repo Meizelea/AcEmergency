@@ -13,7 +13,7 @@ import AdminLayout from '../components/header';
 import DateRangeFilter from '../components/DateRangeFilter';
 import Pagination from '../components/Pagination';
 import {
-  buildUrl, parsePage, getDateRangeParams,
+  buildUrl, parsePage, fetchAllPages, getDateRangeParams,
   DEFAULT_PAGE_SIZE, SERVER_FILTERS
 } from '../utils/pagination';
 
@@ -29,12 +29,12 @@ const API_BASE_URL = getApiBaseUrl();
 // CACHE KEYS
 // v14: the list is paginated ({ count, results }); only page 1 at the default page size is cached
 const CACHE_KEY_REPORTS = 'cache_admin_reports_v14';
+const CACHE_KEY_UNITS = 'cache_admin_units_v2';
 
 // Remove caches left behind by older versions of this page.
 try {
   ['cache_admin_reports_v12', 'cache_admin_reports_v13', 'cache_admin_users_map_v10', 'cache_admin_users_map_v11', 'cache_admin_phones_map_v1']
     .forEach((key) => sessionStorage.removeItem(key));
-  localStorage.removeItem('cache_admin_units_v2'); // the emergency units list is no longer loaded on this page
 } catch {
   /* ignore */
 }
@@ -62,6 +62,17 @@ export const ANGELES_BARANGAYS = [
   "Claro M. Recto"
 ];
 
+function calculateHaversineDistance(lat1, lon1, lat2, lon2) {
+  const R = 6371;
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLon = (lon2 - lon1) * Math.PI / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+}
+
 const CATEGORY_MAP = {
   'road_accident': 'Road Accident',
   'fire': 'Fire',
@@ -72,6 +83,21 @@ const CATEGORY_MAP = {
   'public_safety': 'Public Safety Incident',
   'other': 'Other'
 };
+
+// Which kinds of emergency unit can respond to each category.
+// Must match EmergencyUnit.unit_type on the backend: hospital | police | fire
+const CATEGORY_UNIT_TYPES = {
+  'Road Accident': ['hospital', 'police'],
+  'Fire': ['fire'],
+  'Medical Emergency': ['hospital'],
+  'Public Safety Incident': ['police'],
+  // No dedicated unit type exists for these, so the nearest active unit of any type is used
+  'Flooding and Natural Hazards': [],
+  'Infrastructure Hazard': [],
+  'Other': []
+};
+
+const UNIT_TYPE_LABELS = { hospital: 'Ambulance / Medical', police: 'Police', fire: 'Fire' };
 
 const STATUS_API = { Pending: 'pending', Ongoing: 'ongoing', Resolved: 'resolved', Dismissed: 'dismissed' };
 
@@ -164,6 +190,16 @@ export default function ReportsPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
 
+  // Emergency units are only needed to pick a responder of the right TYPE for a report (see getNearestResponderText)
+  const [emergencyUnits, setEmergencyUnits] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(CACHE_KEY_UNITS)) || [];
+    } catch {
+      return [];
+    }
+  });
+  const [isUnitsLoading, setIsUnitsLoading] = useState(false);
+
   const [isLoading, setIsLoading] = useState(() => reports.length === 0);
   const [isSyncing, setIsSyncing] = useState(false);
   
@@ -203,6 +239,8 @@ export default function ReportsPage() {
   const hasReportsRef = useRef(reports.length > 0);
   const requestIdRef = useRef(0);          // only the newest request may update the table
   const lastQueryKeyRef = useRef('{}');
+  const unitsFetchedRef = useRef(false);   // the units list is loaded once per visit, when the first report is opened
+  const unitsRequestRef = useRef(null);
   const lastFetchRef = useRef(0);
   const modalReportIdRef = useRef(null);     // guards against a slow detail response for a report that was closed
 
@@ -282,6 +320,36 @@ export default function ReportsPage() {
 
     return 'Exact address not specified';
   };
+
+  // Loads the emergency units (every page, 50 per request). It runs once per visit and only when a report is
+  // opened, so the Reports page does not request the units just to show the table.
+  const ensureEmergencyUnits = useCallback(() => {
+    if (unitsFetchedRef.current || unitsRequestRef.current) return;
+
+    setIsUnitsLoading(true);
+    unitsRequestRef.current = (async () => {
+      try {
+        const result = await fetchAllPages(`${API_BASE_URL}/api/emergency-units/`, {
+          method: 'GET',
+          headers: getAuthHeaders()
+        });
+        if (result.ok) {
+          unitsFetchedRef.current = true;
+          setEmergencyUnits(result.results);
+          try {
+            localStorage.setItem(CACHE_KEY_UNITS, JSON.stringify(result.results));
+          } catch {
+            /* storage unavailable - ignore */
+          }
+        }
+      } catch (error) {
+        console.error("Error fetching emergency units:", error);
+      } finally {
+        unitsRequestRef.current = null;
+        setIsUnitsLoading(false);
+      }
+    })();
+  }, [getAuthHeaders]);
 
   // Debounce the search box before it is sent to the server
   useEffect(() => {
@@ -396,20 +464,76 @@ export default function ReportsPage() {
     fetchReports(false);
   };
 
-  // GET /api/reports/admin/ already returns the nearest ACTIVE emergency unit (nearest_responder) and its
-  // distance in km (distance_km) for every report, so the emergency units list is not requested here.
+  // Nearest ACTIVE emergency unit of a type that can respond to the report's category
+  // (e.g. police or hospital for a road accident, a fire station for a fire).
+  // The reports list also carries nearest_responder, but the backend picks the closest unit of ANY type
+  // (it can return a fire substation for a medical emergency), so it is only used for categories
+  // that have no unit-type requirement.
   const getNearestResponderText = (report) => {
-    const unit = report?.nearest_responder;
-    if (!unit) return 'N/A';
+    if (!report) return 'N/A';
 
-    const km = Number(report.distance_km);
-    return `${unit.name || 'Emergency Unit'}${Number.isFinite(km) ? ` (${km.toFixed(2)} km)` : ''}`;
+    const allowedTypes = CATEGORY_UNIT_TYPES[getCategoryName(report)] || [];
+    const describe = (unit, km) => {
+      const typeLabel = UNIT_TYPE_LABELS[String(unit.unit_type || '').toLowerCase()];
+      const distance = Number.isFinite(km) ? ` (${km.toFixed(2)} km)` : '';
+      return `${unit.name || 'Emergency Unit'}${typeLabel ? ` · ${typeLabel}` : ''}${distance}`;
+    };
+
+    // Any unit type may respond: the backend's answer is correct
+    if (allowedTypes.length === 0 && report.nearest_responder) {
+      return describe(report.nearest_responder, Number(report.distance_km));
+    }
+
+    let reportLat = parseFloat(report.latitude);
+    let reportLng = parseFloat(report.longitude);
+
+    if (isNaN(reportLat) || isNaN(reportLng)) {
+      const fallback = barangayCoordsFallback[report.barangay || report.location] || [15.1320, 120.5950];
+      reportLat = fallback[0];
+      reportLng = fallback[1];
+    }
+
+    const pool = emergencyUnits.filter(u => {
+      const uLat = parseFloat(u.latitude);
+      const uLng = parseFloat(u.longitude);
+      return u.is_active !== false && !isNaN(uLat) && !isNaN(uLng) && uLat !== 0 && uLng !== 0;
+    });
+
+    if (pool.length === 0) return isUnitsLoading ? 'Loading...' : 'N/A';
+
+    let candidates = pool;
+    if (allowedTypes.length > 0) {
+      candidates = pool.filter(u =>
+        allowedTypes.includes(String(u.unit_type || u.type || '').toLowerCase())
+      );
+      // Don't silently fall back to the wrong kind of unit
+      if (candidates.length === 0) return 'No matching responder available';
+    }
+
+    let nearestUnit = null;
+    let minDistance = Infinity;
+
+    candidates.forEach(unit => {
+      const dist = calculateHaversineDistance(
+        reportLat,
+        reportLng,
+        parseFloat(unit.latitude),
+        parseFloat(unit.longitude)
+      );
+      if (dist < minDistance) {
+        minDistance = dist;
+        nearestUnit = unit;
+      }
+    });
+
+    return describe(nearestUnit, minDistance);
   };
 
   // GET /api/reports/admin/<id>/ returns the resident and fresh signed media URLs. The list endpoint
   // no longer includes either, so this is fetched each time a report is opened (signed URLs expire).
   const handleOpenReportModal = async (report) => {
     modalReportIdRef.current = report.id;
+    ensureEmergencyUnits();
     setSelectedReport(report);
     setActiveVideoUrl(null);
     setReportDetail(null);

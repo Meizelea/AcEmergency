@@ -58,7 +58,14 @@ const FAQS = [
   {
     category: 'Reports',
     q: 'How is the nearest responder chosen?',
-    a: 'The system looks at all active emergency units and picks the one closest to the report by straight-line distance. The unit type is not considered, and its distance is shown next to its name in the report window. If there are no active units, it shows N/A.'
+    a: 'Only active emergency units are considered, and the closest one by straight-line distance wins. The unit type depends on the incident category:',
+    list: [
+      'Road Accident – hospital or police',
+      'Fire – fire station',
+      'Medical Emergency – hospital',
+      'Public Safety Incident – police',
+      'Flooding, Infrastructure Hazard and Other – the nearest active unit of any type'
+    ]
   },
   {
     category: 'Reports',
