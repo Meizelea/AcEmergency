@@ -69,7 +69,7 @@ export default function PrivilegedEmergencyUnitsPage() {
 
   const getUnitTypeLabel = (type) => {
     switch (String(type).toLowerCase()) {
-      case 'fire': return 'Fire Truck';
+      case 'fire': return 'Fire Engine';
       case 'hospital': return 'Ambulance';
       case 'police': return 'Police';
       default: return type || 'Rescue Truck';
