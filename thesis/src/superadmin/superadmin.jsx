@@ -8,8 +8,9 @@ import {
 import AdminLayout from '../components/header';
 import { fetchAllPages } from '../utils/pagination';
 
-// Full list of all 33 Barangays matching core/choices.py Barangay TextChoices
-// Normalized to NFC so accented characters (ñ, é) always match the backend's precomposed form.
+// FALLBACK list of the 33 Barangays (matches the local core/choices.py).
+// The page loads the list the API actually accepts (see loadBarangayChoices) and only uses
+// this one if that request fails, so the dropdown always matches what the server validates.
 export const ANGELES_BARANGAYS = [
   "Agapito del Rosario",
   "Amsic",
@@ -234,6 +235,7 @@ export default function SuperAdminPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [formError, setFormError] = useState('');
+  const [barangayOptions, setBarangayOptions] = useState(ANGELES_BARANGAYS);
   const [submitting, setSubmitting] = useState(false);
 
   const getAdminBarangay = (admin) => {
@@ -329,19 +331,54 @@ export default function SuperAdminPage() {
     fetchAdmins();
   }, [fetchAdmins]);
 
+  // Load the barangay choices the API actually accepts (DRF OPTIONS metadata)
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadBarangayChoices = async () => {
+      try {
+        let res = await authFetch(`${API_BASE}/api/users/privileged-admin/register/`, { method: 'OPTIONS' });
+        if (res && res.status === 404) {
+          res = await authFetch(`${API_BASE}/api/users/admin/`, { method: 'OPTIONS' });
+        }
+        if (!res || !res.ok) return;
+
+        const meta = await parseJsonSafe(res);
+        const choices = meta?.actions?.POST?.assigned_barangay?.choices;
+        const values = Array.isArray(choices)
+          ? choices.map((c) => c.value).filter((v) => typeof v === 'string' && v)
+          : [];
+
+        if (!cancelled && values.length > 0) setBarangayOptions(values);
+      } catch {
+        /* keep the fallback list */
+      }
+    };
+
+    loadBarangayChoices();
+    return () => { cancelled = true; };
+  }, []);
+
+  // Always a value the dropdown really offers
+  const selectedBarangay = barangayOptions.includes(formData.barangay)
+    ? formData.barangay
+    : barangayOptions[0];
+
   // Modal Openers
   const openCreateModal = () => {
     setModalMode('create');
     setShowPassword(false);
     setShowConfirmPassword(false);
     setConfirmCreate(false);
-    setFormData({ ...EMPTY_FORM });
+    setFormData({ ...EMPTY_FORM, barangay: barangayOptions[0] });
     setFormError('');
     setIsModalOpen(true);
   };
 
   const openEditModal = (admin) => {
-    const currentBrgy = (getAdminBarangay(admin) || '').normalize('NFC');
+    const rawBrgy = getAdminBarangay(admin) || '';
+    const currentBrgy =
+      barangayOptions.find((b) => b.normalize('NFC') === rawBrgy.normalize('NFC')) || null;
     setModalMode('edit');
     setShowPassword(false);
     setShowConfirmPassword(false);
@@ -354,7 +391,7 @@ export default function SuperAdminPage() {
       confirm_password: '',
       first_name: admin.first_name || '',
       last_name: admin.last_name || '',
-      barangay: ANGELES_BARANGAYS.includes(currentBrgy) ? currentBrgy : ANGELES_BARANGAYS[0],
+      barangay: currentBrgy || barangayOptions[0],
       contact_number: getAdminContact(admin) || ''
     });
     setFormError('');
@@ -426,9 +463,9 @@ export default function SuperAdminPage() {
         email: formData.email,
         first_name: formData.first_name,
         last_name: formData.last_name,
-        assigned_barangay: formData.barangay,
-        residential_barangay: formData.barangay,
-        barangay: formData.barangay,
+        assigned_barangay: selectedBarangay,
+        residential_barangay: selectedBarangay,
+        barangay: selectedBarangay,
         contact_number: phoneDigitsOnly
       };
 
@@ -865,11 +902,11 @@ export default function SuperAdminPage() {
                   <div>
                     <label className="text-[11px] font-bold text-gray-600 block mb-1">Assigned Barangay</label>
                     <select 
-                      value={formData.barangay} 
+                      value={selectedBarangay} 
                       onChange={(e) => setFormData({ ...formData, barangay: e.target.value })}
                       className="w-full border border-gray-200 rounded-xl p-2.5 text-xs text-gray-800 outline-none focus:border-[#b32d2d] bg-white cursor-pointer"
                     >
-                      {ANGELES_BARANGAYS.map((brgy) => (
+                      {barangayOptions.map((brgy) => (
                         <option key={brgy} value={brgy}>{brgy}</option>
                       ))}
                     </select>
@@ -945,7 +982,7 @@ export default function SuperAdminPage() {
               {[
                 ['Name', `${formData.first_name} ${formData.last_name}`.trim()],
                 ['Username', `@${formData.username}`],
-                ['Assigned Barangay', `Brgy. ${formData.barangay}`],
+                ['Assigned Barangay', `Brgy. ${selectedBarangay}`],
                 ['Contact Number', formData.contact_number],
                 ['Email', formData.email || '—']
               ].map(([label, value]) => (
