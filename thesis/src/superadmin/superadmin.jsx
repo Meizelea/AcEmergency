@@ -9,6 +9,7 @@ import AdminLayout from '../components/header';
 import { fetchAllPages } from '../utils/pagination';
 
 // Full list of all 33 Barangays matching core/choices.py Barangay TextChoices
+// Normalized to NFC so accented characters (ñ, é) always match the backend's precomposed form.
 export const ANGELES_BARANGAYS = [
   "Agapito del Rosario",
   "Amsic",
@@ -43,7 +44,11 @@ export const ANGELES_BARANGAYS = [
   "Sapangbato",
   "Tabun",
   "Virgen Delos Remedios"
-];
+].map((b) => b.normalize('NFC'));
+
+if (ANGELES_BARANGAYS.length !== 33 || new Set(ANGELES_BARANGAYS).size !== 33) {
+  console.warn('ANGELES_BARANGAYS should contain 33 unique barangays, found', ANGELES_BARANGAYS.length);
+}
 
 // Aligned directly with core/choices.py AdminSuspensionReason & AdminSuspensionDetail
 // (used when a privileged admin suspends a barangay admin account)
@@ -113,6 +118,17 @@ const SUSPENSION_MAPPING = {
 
 const API_BASE = import.meta.env.VITE_API_URL || 'https://api.aksyon.online';
 const CACHE_KEY_ADMINS = 'cache_super_admins_v1';
+
+const EMPTY_FORM = {
+  username: '',
+  email: '',
+  password: '',
+  confirm_password: '',
+  first_name: '',
+  last_name: '',
+  barangay: ANGELES_BARANGAYS[0],
+  contact_number: ''
+};
 
 /* ---------------------------------- helpers ---------------------------------- */
 
@@ -199,6 +215,7 @@ export default function SuperAdminPage() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState('create');
   const [selectedAdmin, setSelectedAdmin] = useState(null);
+  const [confirmCreate, setConfirmCreate] = useState(false);
 
   // Status Change Modal State
   const initialReasonKey = Object.keys(SUSPENSION_MAPPING)[0];
@@ -213,16 +230,9 @@ export default function SuperAdminPage() {
   });
 
   // Form State
-  const [formData, setFormData] = useState({
-    username: '',
-    email: '',
-    password: '',
-    first_name: '',
-    last_name: '',
-    barangay: ANGELES_BARANGAYS[0],
-    contact_number: ''
-  });
+  const [formData, setFormData] = useState({ ...EMPTY_FORM });
   const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -323,28 +333,25 @@ export default function SuperAdminPage() {
   const openCreateModal = () => {
     setModalMode('create');
     setShowPassword(false);
-    setFormData({
-      username: '',
-      email: '',
-      password: '',
-      first_name: '',
-      last_name: '',
-      barangay: ANGELES_BARANGAYS[0],
-      contact_number: ''
-    });
+    setShowConfirmPassword(false);
+    setConfirmCreate(false);
+    setFormData({ ...EMPTY_FORM });
     setFormError('');
     setIsModalOpen(true);
   };
 
   const openEditModal = (admin) => {
-    const currentBrgy = getAdminBarangay(admin);
+    const currentBrgy = (getAdminBarangay(admin) || '').normalize('NFC');
     setModalMode('edit');
     setShowPassword(false);
+    setShowConfirmPassword(false);
+    setConfirmCreate(false);
     setSelectedAdmin(admin);
     setFormData({
       username: admin.username || '',
       email: admin.email || '',
       password: '',
+      confirm_password: '',
       first_name: admin.first_name || '',
       last_name: admin.last_name || '',
       barangay: ANGELES_BARANGAYS.includes(currentBrgy) ? currentBrgy : ANGELES_BARANGAYS[0],
@@ -378,17 +385,38 @@ export default function SuperAdminPage() {
     }));
   };
 
-  // 2. Create / Update Admin Record with 11-digit Phone Validation
-  const handleSaveAdmin = async (e) => {
-    e.preventDefault();
-    setFormError('');
-
+  // 2. Create / Update Admin Record
+  const validateForm = () => {
     const phoneDigitsOnly = formData.contact_number.replace(/\D/g, '');
     if (phoneDigitsOnly.length !== 11) {
-      setFormError('Contact number must be exactly 11 digits (e.g., 09171234567).');
+      return 'Contact number must be exactly 11 digits (e.g., 09171234567).';
+    }
+    if ((modalMode === 'create' || formData.password) &&
+        formData.password !== formData.confirm_password) {
+      return 'Passwords do not match.';
+    }
+    return '';
+  };
+
+  const handleFormSubmit = (e) => {
+    e.preventDefault();
+    setFormError('');
+    const err = validateForm();
+    if (err) {
+      setFormError(err);
       return;
     }
+    if (modalMode === 'create') {
+      setConfirmCreate(true); // ask for confirmation first
+      return;
+    }
+    saveAdmin();
+  };
 
+  const saveAdmin = async () => {
+    setConfirmCreate(false);
+    setFormError('');
+    const phoneDigitsOnly = formData.contact_number.replace(/\D/g, '');
     setSubmitting(true);
 
     try {
@@ -545,6 +573,9 @@ export default function SuperAdminPage() {
     const brgy = (getAdminBarangay(admin) || '').toLowerCase();
     return fullName.includes(query) || username.includes(query) || brgy.includes(query);
   });
+
+  const passwordsMismatch =
+    formData.confirm_password.length > 0 && formData.confirm_password !== formData.password;
 
   return (
     <AdminLayout>
@@ -744,7 +775,7 @@ export default function SuperAdminPage() {
               )}
 
               {/* Create / Edit Form Mode */}
-              <form onSubmit={handleSaveAdmin} className="space-y-4 text-xs flex-1">
+              <form onSubmit={handleFormSubmit} className="space-y-4 text-xs flex-1">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="text-[11px] font-bold text-gray-600 block mb-1">First Name</label>
@@ -768,17 +799,18 @@ export default function SuperAdminPage() {
                   </div>
                 </div>
 
+                <div>
+                  <label className="text-[11px] font-bold text-gray-600 block mb-1">Username</label>
+                  <input 
+                    type="text" 
+                    required
+                    value={formData.username} 
+                    onChange={(e) => setFormData({ ...formData, username: e.target.value })}
+                    className="w-full border border-gray-200 rounded-xl p-2.5 text-xs text-gray-800 outline-none focus:border-[#b32d2d]" 
+                  />
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-[11px] font-bold text-gray-600 block mb-1">Username</label>
-                    <input 
-                      type="text" 
-                      required
-                      value={formData.username} 
-                      onChange={(e) => setFormData({ ...formData, username: e.target.value })}
-                      className="w-full border border-gray-200 rounded-xl p-2.5 text-xs text-gray-800 outline-none focus:border-[#b32d2d]" 
-                    />
-                  </div>
                   <div>
                     <label className="text-[11px] font-bold text-gray-600 block mb-1">
                       Password {modalMode === 'edit' && <span className="text-[10px] text-gray-400 font-normal">(leave blank to keep)</span>}
@@ -800,6 +832,32 @@ export default function SuperAdminPage() {
                         {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                       </button>
                     </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-bold text-gray-600 block mb-1">Confirm Password</label>
+                    <div className="relative">
+                      <input 
+                        type={showConfirmPassword ? "text" : "password"} 
+                        required={modalMode === 'create' || formData.password.length > 0}
+                        value={formData.confirm_password} 
+                        onChange={(e) => setFormData({ ...formData, confirm_password: e.target.value })}
+                        className={`w-full border rounded-xl p-2.5 pr-9 text-xs text-gray-800 outline-none focus:border-[#b32d2d] ${
+                          passwordsMismatch ? 'border-red-300' : 'border-gray-200'
+                        }`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 focus:outline-none cursor-pointer"
+                        tabIndex={-1}
+                      >
+                        {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                      </button>
+                    </div>
+                    {passwordsMismatch && (
+                      <p className="text-[10px] text-red-600 font-medium mt-1">Passwords do not match.</p>
+                    )}
                   </div>
                 </div>
 
@@ -864,6 +922,58 @@ export default function SuperAdminPage() {
                 </div>
               </form>
 
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CREATE CONFIRMATION MODAL */}
+      {confirmCreate && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[110] p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-gray-100 text-left">
+            <div className="flex items-center gap-3 mb-4 border-b border-gray-100 pb-3">
+              <div className="p-2.5 rounded-xl bg-amber-50 text-amber-600">
+                <AlertTriangle size={22} />
+              </div>
+              <div>
+                <h3 className="font-bold text-sm text-gray-900">Confirm New Admin Account</h3>
+                <p className="text-[11px] text-gray-500 font-medium">Please review the details before creating.</p>
+              </div>
+            </div>
+
+            <dl className="text-xs space-y-2 mb-5">
+              {[
+                ['Name', `${formData.first_name} ${formData.last_name}`.trim()],
+                ['Username', `@${formData.username}`],
+                ['Assigned Barangay', `Brgy. ${formData.barangay}`],
+                ['Contact Number', formData.contact_number],
+                ['Email', formData.email || '—']
+              ].map(([label, value]) => (
+                <div key={label} className="flex justify-between gap-4">
+                  <dt className="text-gray-500 font-medium">{label}</dt>
+                  <dd className="font-bold text-gray-800 text-right break-all">{value}</dd>
+                </div>
+              ))}
+            </dl>
+
+            <div className="flex items-center gap-2 pt-3 border-t border-gray-100">
+              <button
+                type="button"
+                onClick={() => setConfirmCreate(false)}
+                disabled={submitting}
+                className="flex-1 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs rounded-xl transition-all cursor-pointer"
+              >
+                Go Back
+              </button>
+              <button
+                type="button"
+                onClick={saveAdmin}
+                disabled={submitting}
+                className="flex-1 py-2.5 bg-[#b32d2d] hover:bg-[#8b2323] text-white font-bold text-xs rounded-xl shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {submitting && <Loader2 className="animate-spin" size={14} />}
+                Yes, Create Account
+              </button>
             </div>
           </div>
         </div>
