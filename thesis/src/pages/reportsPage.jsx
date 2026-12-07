@@ -14,7 +14,7 @@ import DateRangeFilter from '../components/DateRangeFilter';
 import Pagination from '../components/Pagination';
 import {
   buildUrl, parsePage, fetchAllPages, getDateRangeParams,
-  DEFAULT_PAGE_SIZE, SERVER_FILTERS
+  DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, SERVER_FILTERS
 } from '../utils/pagination';
 
 const getApiBaseUrl = () => {
@@ -30,6 +30,7 @@ const API_BASE_URL = getApiBaseUrl();
 // v14: the list is paginated ({ count, results }); only page 1 at the default page size is cached
 const CACHE_KEY_REPORTS = 'cache_admin_reports_v14';
 const CACHE_KEY_UNITS = 'cache_admin_units_v2';
+const MAX_ALL_REPORT_PAGES = 30; // up to 1,500 reports (respects 60 req/min throttle)
 
 // Remove caches left behind by older versions of this page.
 try {
@@ -187,6 +188,9 @@ export default function ReportsPage() {
   const [cachedFirstPage] = useState(readCachedReports);
   const [reports, setReports] = useState(cachedFirstPage?.results || []);
   const [totalCount, setTotalCount] = useState(cachedFirstPage?.count || 0);
+  const [allReports, setAllReports] = useState(null); // loaded on demand when filters/search/sort are active
+  const [isAllLoading, setIsAllLoading] = useState(false);
+  const [isAllTruncated, setIsAllTruncated] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
 
@@ -238,12 +242,19 @@ export default function ReportsPage() {
 
   // Refs that keep the fetch functions stable and prevent request storms
   const hasReportsRef = useRef(reports.length > 0);
+  const reportsRef = useRef(reports);
+  const totalCountRef = useRef(totalCount);
   const requestIdRef = useRef(0);          // only the newest request may update the table
+  const allRequestIdRef = useRef(0);
+  const allInFlightRef = useRef(false);
   const lastQueryKeyRef = useRef('{}');
   const unitsFetchedRef = useRef(false);   // the units list is loaded once per visit, when the first report is opened
   const unitsRequestRef = useRef(null);
   const lastFetchRef = useRef(0);
   const modalReportIdRef = useRef(null);     // guards against a slow detail response for a report that was closed
+
+  reportsRef.current = reports;
+  totalCountRef.current = totalCount;
 
   const token = localStorage.getItem('ac_token');
 
@@ -436,13 +447,67 @@ export default function ReportsPage() {
     }
   }, [token, getAuthHeaders, page, pageSize, serverQueryKey]);
 
-  // Reports load on mount and whenever the page, page size or server-side filters change.
-  // Refocusing the tab refreshes the current page, at most once every 30 seconds.
+  const filtersActive = Boolean(
+    searchQuery.trim() || statusFilter !== 'All' || categoryFilter !== 'All' ||
+    dateRangeFilter !== 'all_time' || fromDate || toDate || sortBy !== 'date_desc'
+  );
+
+  // Loads all pages (50 rows/request) only when filters, search, or non-default sorting are active.
+  const fetchAllReports = useCallback(async (force = false) => {
+    if (!token) return;
+    if (!force && allInFlightRef.current) return;
+
+    // If all reports already fit on the single loaded page, reuse them with 0 extra requests.
+    if (!force && totalCountRef.current > 0 && reportsRef.current.length >= totalCountRef.current) {
+      setAllReports(reportsRef.current);
+      setIsAllTruncated(false);
+      return;
+    }
+
+    allInFlightRef.current = true;
+    const reqId = ++allRequestIdRef.current;
+    setIsAllLoading(true);
+    setIsSyncing(true);
+
+    try {
+      const result = await fetchAllPages(
+        `${API_BASE_URL}/api/reports/admin/`,
+        { method: 'GET', headers: getAuthHeaders() },
+        { pageSize: MAX_PAGE_SIZE, maxPages: MAX_ALL_REPORT_PAGES }
+      );
+      if (reqId !== allRequestIdRef.current) return;
+
+      if (result.ok) {
+        setAllReports(result.results);
+        setIsAllTruncated(result.truncated);
+        setPageError(prev =>
+          prev.startsWith('Could not load') || prev.startsWith('Too many requests') ? '' : prev
+        );
+      } else if (result.status === 429) {
+        setPageError('Too many requests right now. Please wait a moment and click Refresh.');
+      } else {
+        setPageError(`Could not load all reports for filtering (HTTP ${result.status}).`);
+      }
+    } catch (error) {
+      if (reqId !== allRequestIdRef.current) return;
+      console.error("Error fetching all reports:", error);
+      setPageError('Could not load all reports. Check your connection and try again.');
+    } finally {
+      if (reqId === allRequestIdRef.current) {
+        allInFlightRef.current = false;
+        setIsAllLoading(false);
+        setIsSyncing(false);
+      }
+    }
+  }, [token, getAuthHeaders]);
+
+  // Unfiltered mode: load the single current page and refresh on tab focus (at most once every 30s).
   useEffect(() => {
     if (!token) {
       navigate('/login');
       return undefined;
     }
+    if (filtersActive) return undefined;
 
     fetchReports(hasReportsRef.current);
 
@@ -455,14 +520,32 @@ export default function ReportsPage() {
     return () => {
       window.removeEventListener('focus', handleFocus);
     };
-  }, [token, navigate, fetchReports]);
+  }, [token, navigate, filtersActive, fetchReports]);
+
+  // Filtered mode: load all pages once on demand so filtering/search/sorting spans every page.
+  useEffect(() => {
+    if (!token || !filtersActive) return;
+    if (allReports === null) {
+      fetchAllReports(false);
+    }
+  }, [token, filtersActive, allReports, fetchAllReports]);
 
   // ISOLATED REFRESH BUTTON HANDLER
   const handleLocalSync = (e) => {
     e.stopPropagation();
     e.preventDefault();
-    sessionStorage.removeItem(CACHE_KEY_REPORTS);
-    fetchReports(false);
+    try {
+      sessionStorage.removeItem(CACHE_KEY_REPORTS);
+    } catch {
+      /* ignore */
+    }
+    setIsAllTruncated(false);
+    if (filtersActive) {
+      fetchAllReports(true);
+    } else {
+      setAllReports(null);
+      fetchReports(false);
+    }
   };
 
   // Nearest ACTIVE emergency unit of a type that can respond to the report's category
@@ -606,7 +689,7 @@ export default function ReportsPage() {
   const executeStatusUpdate = async (reportId, newStatus, dismissalReason = null) => {
     const value = STATUS_API[newStatus] || String(newStatus).toLowerCase();
     const now = new Date().toISOString();
-    const original = reports.find(r => r.id === reportId) || null;
+    const original = (allReports || reports).find(r => r.id === reportId) || reports.find(r => r.id === reportId) || null;
     const current = original || {};
 
     // Optimistic values (the server sets the real timestamps; a silent refetch follows)
@@ -621,14 +704,18 @@ export default function ReportsPage() {
       local.dismissal_reason = null;
     }
 
-    setReports(prev => prev.map(r => (r.id === reportId ? { ...r, ...local } : r)));
+    const patchList = (list) => list.map(r => (r.id === reportId ? { ...r, ...local } : r));
+    setReports(patchList);
+    setAllReports(prev => (prev ? patchList(prev) : prev));
     if (selectedReport && selectedReport.id === reportId) {
       setSelectedReport(prev => ({ ...prev, ...local }));
     }
 
     const revert = (message) => {
       if (original) {
-        setReports(prev => prev.map(r => (r.id === reportId ? original : r)));
+        const restoreList = (list) => list.map(r => (r.id === reportId ? original : r));
+        setReports(restoreList);
+        setAllReports(prev => (prev ? restoreList(prev) : prev));
         setSelectedReport(prev => (prev && prev.id === reportId ? original : prev));
       }
       setPageError(message);
@@ -652,7 +739,15 @@ export default function ReportsPage() {
       }
 
       setPageError('');
-      fetchReports(true);
+      try {
+        sessionStorage.removeItem(CACHE_KEY_REPORTS);
+      } catch {
+        /* ignore */
+      }
+      if (!filtersActive) {
+        setAllReports(null);
+        fetchReports(true);
+      }
     } catch (error) {
       console.error("Failed to execute status update:", error);
       revert('Could not reach the server. The status was not changed.');
@@ -749,8 +844,9 @@ export default function ReportsPage() {
   const formatDismissedTime = (report) =>
     normalizeStatus(report?.status) === 'Dismissed' ? formatTimestamp(report.dismissed_at) : '—';
 
-  // Enhanced Filter Logic
-  const filteredReports = reports.filter(report => {
+  // Enhanced Filter Logic (filters across all loaded pages when filtersActive is true)
+  const sourceReports = filtersActive ? (allReports || []) : reports;
+  const filteredReports = sourceReports.filter(report => {
     if (!report) return false;
     const reportText = (report.short_message || report.description || '').toLowerCase();
     const resolvedCatName = getCategoryName(report);
@@ -817,11 +913,17 @@ export default function ReportsPage() {
     return 0;
   });
 
-  const filtersActive = Boolean(
-    searchQuery.trim() || statusFilter !== 'All' || categoryFilter !== 'All' ||
-    dateRangeFilter !== 'all_time' || fromDate || toDate || sortBy !== 'date_desc'
-  );
-  const pagerNote = !SERVER_FILTERS && filtersActive ? 'Search, filters, and sorting only apply to the rows on this page.' : '';
+  const filteredTotalPages = Math.max(1, Math.ceil(filteredReports.length / pageSize));
+  const activePage = filtersActive ? Math.min(page, filteredTotalPages) : page;
+  const visibleReports = filtersActive
+    ? filteredReports.slice((activePage - 1) * pageSize, activePage * pageSize)
+    : filteredReports;
+  const pagerCount = filtersActive ? filteredReports.length : totalCount;
+  const isTableLoading = isLoading || (filtersActive && allReports === null && isAllLoading);
+  const pagerNote =
+    filtersActive && isAllTruncated
+      ? `Showing matches from the first ${MAX_ALL_REPORT_PAGES * MAX_PAGE_SIZE} reports.`
+      : '';
 
   let modalLat = parseFloat(selectedReport?.latitude);
   let modalLng = parseFloat(selectedReport?.longitude);
@@ -871,7 +973,7 @@ export default function ReportsPage() {
                 type="text" 
                 placeholder="Search by category, resident, description..." 
                 value={searchQuery} 
-                onChange={(e) => setSearchQuery(e.target.value)} 
+                onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }} 
                 className="w-full py-2 px-3 text-xs font-medium text-gray-700 focus:outline-none" 
               />
             </div>
@@ -879,7 +981,7 @@ export default function ReportsPage() {
             {/* CATEGORY FILTER DROPDOWN */}
             <div className="bg-white border border-gray-300 rounded-lg flex items-center px-3 shadow-xs text-xs text-gray-600 font-bold">
               <Tag size={14} className="text-gray-400 mr-2 shrink-0" />
-              <select value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)} className="py-2 bg-transparent focus:outline-none cursor-pointer pr-2 w-full">
+              <select value={categoryFilter} onChange={(e) => { setCategoryFilter(e.target.value); setPage(1); }} className="py-2 bg-transparent focus:outline-none cursor-pointer pr-2 w-full">
                 <option value="All">All Categories</option>
                 <option value="Road Accident">Road Accident</option>
                 <option value="Fire">Fire</option>
@@ -894,7 +996,7 @@ export default function ReportsPage() {
             {/* STATUS FILTER */}
             <div className="bg-white border border-gray-300 rounded-lg flex items-center px-3 shadow-xs text-xs text-gray-600 font-bold">
               <Filter size={14} className="text-gray-400 mr-2 shrink-0" />
-              <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="py-2 bg-transparent focus:outline-none cursor-pointer pr-2 w-full">
+              <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }} className="py-2 bg-transparent focus:outline-none cursor-pointer pr-2 w-full">
                 <option value="All">All Statuses</option>
                 <option value="Pending">Pending</option>
                 <option value="Ongoing">Ongoing</option>
@@ -918,13 +1020,14 @@ export default function ReportsPage() {
                 setDateRangeFilter(preset);
                 setFromDate(from || '');
                 setToDate(to || '');
+                setPage(1);
               }}
             />
 
             {/* SORT DROPDOWN */}
             <div className="bg-white border border-gray-300 rounded-lg flex items-center px-3 shadow-xs text-xs text-gray-600 font-bold">
               <ArrowUpDown size={14} className="text-gray-400 mr-2 shrink-0" />
-              <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} className="py-2 bg-transparent focus:outline-none cursor-pointer pr-2 w-full">
+              <select value={sortBy} onChange={(e) => { setSortBy(e.target.value); setPage(1); }} className="py-2 bg-transparent focus:outline-none cursor-pointer pr-2 w-full">
                 <option value="date_desc">Newest First</option>
                 <option value="date_asc">Oldest First</option>
                 <option value="resolved_desc">Recently Resolved</option>
@@ -962,12 +1065,14 @@ export default function ReportsPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {isLoading ? (
-                  <tr><td colSpan="9" className="py-12 text-center text-gray-400 font-bold">Querying reports database...</td></tr>
-                ) : filteredReports.length === 0 ? (
+                {isTableLoading ? (
+                  <tr><td colSpan="9" className="py-12 text-center text-gray-400 font-bold">{filtersActive ? 'Loading all reports for filtering...' : 'Querying reports database...'}</td></tr>
+                ) : filtersActive && allReports === null ? (
+                  <tr><td colSpan="9" className="py-12 text-center text-gray-400 font-medium">Could not load all reports. Click Refresh to try again.</td></tr>
+                ) : visibleReports.length === 0 ? (
                   <tr><td colSpan="9" className="py-12 text-center text-gray-400 font-medium">No records matched your filter criteria.</td></tr>
                 ) : (
-                  filteredReports.map((report) => {
+                  visibleReports.map((report) => {
                     const displayLabel = normalizeStatus(report.status);
 
                     return (
@@ -1042,10 +1147,11 @@ export default function ReportsPage() {
           </div>
 
           <Pagination
-            page={page}
+            page={activePage}
             pageSize={pageSize}
-            count={totalCount}
+            count={pagerCount}
             note={pagerNote}
+            disabled={isTableLoading}
             onPageChange={setPage}
             onPageSizeChange={(size) => { setPageSize(size); setPage(1); }}
           />
