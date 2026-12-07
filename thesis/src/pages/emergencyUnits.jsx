@@ -32,10 +32,14 @@ export default function EmergencyUnitsPage() {
 
   // Load cached units or default to empty list
   const [units, setUnits] = useState(() => {
-    const cached = sessionStorage.getItem(CACHE_KEY_UNITS);
-    if (cached) return JSON.parse(cached);
-    const localCached = localStorage.getItem('cache_admin_units_v1');
-    return localCached ? JSON.parse(localCached) : [];
+    try {
+      const cached = sessionStorage.getItem(CACHE_KEY_UNITS);
+      if (cached) return JSON.parse(cached) || [];
+      const localCached = localStorage.getItem('cache_admin_units_v1');
+      return localCached ? JSON.parse(localCached) || [] : [];
+    } catch {
+      return [];
+    }
   });
 
   const [isLoading, setIsLoading] = useState(() => units.length === 0);

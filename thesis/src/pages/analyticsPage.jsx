@@ -27,7 +27,7 @@ export const ANGELES_BARANGAYS = [
   "Claro M. Recto"
 ];
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'https://api.aksyon.online';
+const API_BASE_URL = (import.meta.env.VITE_API_URL || 'https://api.aksyon.online').replace(/\/$/, '');
 
 // Backend endpoints (analytics/urls.py)
 const ANALYTICS_DASHBOARD_URL = '/api/analytics/dashboard/';        // GET
@@ -436,7 +436,7 @@ export default function AnalyticsPage() {
   }, [token, fetchDashboard]);
 
   const runDbscan = useCallback(async () => {
-    if (!token || dbscanLoading) return;
+    if (!token || dbscanLoading) return false;
 
     setDbscanLoading(true);
     setDbscanError('');
@@ -449,9 +449,15 @@ export default function AnalyticsPage() {
 
       if (res && res.ok) {
         const data = await res.json();
-        setDbscan(data.dbscan_clusters || null);
+        const clusters = data.dbscan_clusters || null;
+        setDbscan(clusters);
         setDbscanRanAt(new Date());
         setSelectedCluster(null);
+        return Boolean(
+          clusters &&
+            Array.isArray(clusters.reports) &&
+            clusters.reports.some((r) => !Number.isNaN(parseFloat(r.latitude)) && !Number.isNaN(parseFloat(r.longitude)))
+        );
       } else if (res) {
         const body = await res.json().catch(() => ({}));
         setDbscanError(body.detail || `DBSCAN request failed (${res.status}).`);
@@ -462,6 +468,7 @@ export default function AnalyticsPage() {
     } finally {
       setDbscanLoading(false);
     }
+    return false;
   }, [token, dbscanLoading]);
 
   /* ------------------------- derived data ------------------------- */
@@ -564,17 +571,20 @@ export default function AnalyticsPage() {
     setIsPreparingPdf(true);
 
     try {
+      let hasClusterMap = clusterGroups.length > 0;
       if (!dbscan) {
         printTilesReadyRef.current = false;
-        await runDbscan();
+        hasClusterMap = await runDbscan();
       }
 
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      const startedAt = Date.now();
-      while (!printTilesReadyRef.current && Date.now() - startedAt < 6000) {
-        await new Promise((resolve) => setTimeout(resolve, 150));
+      if (hasClusterMap) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        const startedAt = Date.now();
+        while (!printTilesReadyRef.current && Date.now() - startedAt < 6000) {
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        }
+        await new Promise((resolve) => setTimeout(resolve, 300));
       }
-      await new Promise((resolve) => setTimeout(resolve, 300));
 
       window.print();
     } finally {

@@ -1,7 +1,7 @@
 import React from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 
-import { PAGE_SIZE_OPTIONS } from '../utils/pagination';
+import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS } from '../utils/pagination';
 
 // 1 ... 4 5 6 ... 20
 const buildPageItems = (current, total) => {
@@ -35,10 +35,11 @@ export default function Pagination({
   disabled = false
 }) {
   const total = Math.max(0, Number(count) || 0);
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const safePageSize = Math.max(1, Number(pageSize) || DEFAULT_PAGE_SIZE);
+  const totalPages = Math.max(1, Math.ceil(total / safePageSize));
   const current = Math.min(Math.max(1, page), totalPages);
-  const first = total === 0 ? 0 : (current - 1) * pageSize + 1;
-  const last = Math.min(current * pageSize, total);
+  const first = total === 0 ? 0 : (current - 1) * safePageSize + 1;
+  const last = Math.min(current * safePageSize, total);
   const items = buildPageItems(current, totalPages);
 
   const buttonBase =
@@ -57,7 +58,7 @@ export default function Pagination({
         <label className="flex items-center gap-1.5 text-[11px] font-bold text-gray-500">
           Rows
           <select
-            value={pageSize}
+            value={safePageSize}
             disabled={disabled}
             onChange={(e) => onPageSizeChange(Number(e.target.value))}
             className="bg-white border border-gray-300 rounded-lg px-2 py-1 text-[11px] font-black text-gray-700 focus:outline-none cursor-pointer"

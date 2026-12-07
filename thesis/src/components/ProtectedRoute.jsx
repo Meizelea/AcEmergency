@@ -2,7 +2,7 @@ import React from 'react';
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
 
 // Pages that only a privileged admin (superadmin) may open.
-const PRIVILEGED_ONLY_PATHS = ['/superadmin', '/privileged-emergency-units', '/backups'];
+const PRIVILEGED_ONLY_PATHS = ['/superadmin', '/privileged-emergency-units', '/backups', '/logs'];
 
 // Barangay-level pages that a privileged admin must not use.
 const BARANGAY_ONLY_PATHS = [

@@ -29,7 +29,12 @@ export default function AdminLayout({ children }) {
   const handleLogout = () => performLogout(navigate);
 
   // Pull cached user data
-  const storedUser = JSON.parse(localStorage.getItem('ac_user') || '{}');
+  let storedUser = {};
+  try {
+    storedUser = JSON.parse(localStorage.getItem('ac_user') || '{}') || {};
+  } catch {
+    storedUser = {};
+  }
   const displayName = storedUser.username || storedUser.name || 'Admin';
 
   // Privileged check

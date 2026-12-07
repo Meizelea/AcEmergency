@@ -51,10 +51,14 @@ export default function AdminProfilePage() {
   const navigate = useNavigate();
 
   const [profile, setProfile] = useState(() => {
-    const cached = sessionStorage.getItem(CACHE_KEY_PROFILE);
-    if (cached) return JSON.parse(cached);
-    const stored = localStorage.getItem('ac_user');
-    return stored ? JSON.parse(stored) : null;
+    try {
+      const cached = sessionStorage.getItem(CACHE_KEY_PROFILE);
+      if (cached) return JSON.parse(cached);
+      const stored = localStorage.getItem('ac_user');
+      return stored ? JSON.parse(stored) : null;
+    } catch {
+      return null;
+    }
   });
 
   // Refs keep the fetch function stable. If fetchAdminProfile depended on `profile`,

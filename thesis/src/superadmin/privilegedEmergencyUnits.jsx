@@ -19,8 +19,12 @@ export default function PrivilegedEmergencyUnitsPage() {
   const navigate = useNavigate();
 
   const [units, setUnits] = useState(() => {
-    const cached = localStorage.getItem(CACHE_KEY_UNITS);
-    return cached ? JSON.parse(cached) : [];
+    try {
+      const cached = localStorage.getItem(CACHE_KEY_UNITS);
+      return cached ? JSON.parse(cached) || [] : [];
+    } catch {
+      return [];
+    }
   });
   const [isLoading, setIsLoading] = useState(() => units.length === 0);
   const [isSyncing, setIsSyncing] = useState(false);

@@ -108,6 +108,11 @@ export default function BackupsPage() {
   const [feedback, setFeedback] = useState({ error: '', success: '' });
 
   const listInFlightRef = useRef(false);
+  const redirectTimerRef = useRef(null);
+
+  useEffect(() => () => {
+    if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+  }, []);
 
   // The backend returns the whole backup list in one response (it is not paginated),
   // so the table is paged in the browser.
@@ -317,7 +322,11 @@ export default function BackupsPage() {
       setSelectedDumpFilename('');
       setRestorePassword('');
       setRestoreConfirmText('');
-      setTimeout(() => navigate('/login', { replace: true }), data.admin_bootstrap_warning ? 6000 : 2500);
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+      redirectTimerRef.current = setTimeout(
+        () => navigate('/login', { replace: true }),
+        data.admin_bootstrap_warning ? 6000 : 2500
+      );
     } catch (err) {
       setRestoreError(err.message || 'Database restore failed.');
     } finally {

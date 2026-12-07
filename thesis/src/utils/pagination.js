@@ -62,7 +62,7 @@ export async function fetchAllPages(
   { pageSize = MAX_PAGE_SIZE, maxPages = 20 } = {},
   fetcher = (url, opts) => fetch(url, opts)
 ) {
-  const origin = new URL(baseUrl).origin;
+  const origin = new URL(baseUrl, window.location.origin).origin;
   let url = buildUrl(baseUrl, { page_size: pageSize });
   const results = [];
   let response = null;

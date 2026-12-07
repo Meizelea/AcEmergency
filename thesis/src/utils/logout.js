@@ -32,7 +32,7 @@ export async function performLogout(navigate) {
     }
   }
 
-  ['ac_token', 'ac_user', 'user_role', 'is_superuser', 'username'].forEach((key) =>
+  ['ac_token', 'ac_user', 'user_role', 'is_superuser', 'username', 'cache_admin_units_v1', 'cache_admin_units_v2'].forEach((key) =>
     localStorage.removeItem(key)
   );
   sessionStorage.clear();

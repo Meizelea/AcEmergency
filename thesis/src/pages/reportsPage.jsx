@@ -217,6 +217,7 @@ export default function ReportsPage() {
   // It carries the resident (username, email, contact, barangay) and the signed media URLs.
   const [reportDetail, setReportDetail] = useState(null); // { reportId, data }
   const [isDetailLoading, setIsDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState('');
   const [dismissalReasons, setDismissalReasons] = useState([]); // [{ value, label }]
   const [dismissModal, setDismissModal] = useState({ isOpen: false, reportId: null, reason: '', error: '' });
 
@@ -481,13 +482,14 @@ export default function ReportsPage() {
 
     // Any unit type may respond: the backend's answer is correct
     if (allowedTypes.length === 0 && report.nearest_responder) {
-      return describe(report.nearest_responder, Number(report.distance_km));
+      const km = report.distance_km != null && report.distance_km !== '' ? Number(report.distance_km) : NaN;
+      return describe(report.nearest_responder, km);
     }
 
     let reportLat = parseFloat(report.latitude);
     let reportLng = parseFloat(report.longitude);
 
-    if (isNaN(reportLat) || isNaN(reportLng)) {
+    if (isNaN(reportLat) || isNaN(reportLng) || reportLat === 0 || reportLng === 0) {
       const fallback = barangayCoordsFallback[report.barangay || report.location] || [15.1320, 120.5950];
       reportLat = fallback[0];
       reportLng = fallback[1];
@@ -536,24 +538,33 @@ export default function ReportsPage() {
     ensureEmergencyUnits();
     setSelectedReport(report);
     setActiveVideoUrl(null);
+    setIsVideoLoading(false);
     setReportDetail(null);
+    setDetailError('');
     setIsDetailLoading(true);
     setIsModalOpen(true);
 
     let detail = null;
+    let loadError = '';
     try {
       const res = await fetch(`${API_BASE_URL}/api/reports/admin/${report.id}/`, {
         headers: getAuthHeaders()
       });
-      if (res.ok) detail = await res.json();
+      if (res.ok) {
+        detail = await res.json();
+      } else {
+        loadError = `Could not load full report details (HTTP ${res.status}).`;
+      }
     } catch (err) {
       console.error("Failed to fetch report details:", err);
+      loadError = 'Could not load full report details.';
     }
 
     // The modal was closed or another report was opened while this request was running
     if (modalReportIdRef.current !== report.id) return;
 
     setReportDetail(detail ? { reportId: report.id, data: detail } : null);
+    setDetailError(loadError);
     setIsDetailLoading(false);
 
     if (detail?.video_thumbnail_url) {
@@ -578,21 +589,25 @@ export default function ReportsPage() {
       } catch (err) {
         console.error("Failed to fetch signed video URL:", err);
       } finally {
-        setIsVideoLoading(false);
+        if (modalReportIdRef.current === report.id) {
+          setIsVideoLoading(false);
+        }
       }
     }
   };
 
   const closeReportModal = () => {
     modalReportIdRef.current = null;
+    setIsVideoLoading(false);
+    setDetailError('');
     setIsModalOpen(false);
   };
 
   const executeStatusUpdate = async (reportId, newStatus, dismissalReason = null) => {
     const value = STATUS_API[newStatus] || String(newStatus).toLowerCase();
     const now = new Date().toISOString();
-    const previousReports = reports;
-    const current = reports.find(r => r.id === reportId) || {};
+    const original = reports.find(r => r.id === reportId) || null;
+    const current = original || {};
 
     // Optimistic values (the server sets the real timestamps; a silent refetch follows)
     const local = { status: value };
@@ -606,16 +621,16 @@ export default function ReportsPage() {
       local.dismissal_reason = null;
     }
 
-    const updatedReports = reports.map(r => r.id === reportId ? { ...r, ...local } : r);
-    setReports(updatedReports);
+    setReports(prev => prev.map(r => (r.id === reportId ? { ...r, ...local } : r)));
     if (selectedReport && selectedReport.id === reportId) {
       setSelectedReport(prev => ({ ...prev, ...local }));
     }
 
     const revert = (message) => {
-      setReports(previousReports);
-      const original = previousReports.find(r => r.id === reportId);
-      if (original) setSelectedReport(prev => (prev && prev.id === reportId ? original : prev));
+      if (original) {
+        setReports(prev => prev.map(r => (r.id === reportId ? original : r)));
+        setSelectedReport(prev => (prev && prev.id === reportId ? original : prev));
+      }
       setPageError(message);
     };
 
@@ -742,7 +757,7 @@ export default function ReportsPage() {
     const categoryText = resolvedCatName.toLowerCase();
     const barangayText = (report.barangay || report.location || '').toLowerCase();
     const posterText = getReporterName(report).toLowerCase();
-    const query = searchQuery.toLowerCase();
+    const query = searchQuery.trim().toLowerCase();
 
     const matchedSearch = reportText.includes(query) || categoryText.includes(query) || barangayText.includes(query) || posterText.includes(query) || String(report.id).includes(query);
     const currentStat = String(report.status).toLowerCase();
@@ -804,15 +819,15 @@ export default function ReportsPage() {
 
   const filtersActive = Boolean(
     searchQuery.trim() || statusFilter !== 'All' || categoryFilter !== 'All' ||
-    dateRangeFilter !== 'all_time' || fromDate || toDate
+    dateRangeFilter !== 'all_time' || fromDate || toDate || sortBy !== 'date_desc'
   );
-  const pagerNote = !SERVER_FILTERS && filtersActive ? 'Search and filters only apply to the rows on this page.' : '';
+  const pagerNote = !SERVER_FILTERS && filtersActive ? 'Search, filters, and sorting only apply to the rows on this page.' : '';
 
   let modalLat = parseFloat(selectedReport?.latitude);
   let modalLng = parseFloat(selectedReport?.longitude);
   const selectedBrgy = selectedReport?.barangay || selectedReport?.location || 'Santa Trinidad';
 
-  if (isNaN(modalLat) || isNaN(modalLng)) {
+  if (isNaN(modalLat) || isNaN(modalLng) || modalLat === 0 || modalLng === 0) {
     const fallback = barangayCoordsFallback[selectedBrgy] || [15.1320, 120.5950];
     modalLat = fallback[0];
     modalLng = fallback[1];
@@ -1183,6 +1198,12 @@ export default function ReportsPage() {
                       <p className="text-xs text-gray-400">The resident who submitted this report.</p>
                     </div>
 
+                    {detailError && (
+                      <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-[11px] font-semibold">
+                        {detailError}
+                      </div>
+                    )}
+
                     <div className="bg-gray-50 rounded-xl p-4 border border-gray-100 text-xs">
                       <DetailRow label="Name">{resident.name}</DetailRow>
                       <DetailRow label="Username">{residentValue(resident.username)}</DetailRow>
@@ -1205,12 +1226,13 @@ export default function ReportsPage() {
                       rel="noopener noreferrer"
                       className="text-[11px] font-bold text-blue-600 hover:text-blue-800 underline"
                     >
-                      Open Google Street View ↗
+                      Open in Google Maps ↗
                     </a>
                   </div>
                   
                   <div className="flex-1 min-h-[220px] rounded-xl overflow-hidden border border-gray-200 relative shadow-inner">
                     <MapContainer 
+                      key={selectedReport.id}
                       center={[modalLat, modalLng]} 
                       zoom={17} 
                       style={{ height: '100%', width: '100%' }} 
