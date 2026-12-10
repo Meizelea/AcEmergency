@@ -1,6 +1,9 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { RefreshCw, AlertTriangle, ShieldCheck, MapPin, Clock, CheckCircle2, XCircle, RotateCcw } from 'lucide-react';
+import {
+  RefreshCw, AlertTriangle, ShieldCheck, MapPin, Clock, CheckCircle2, XCircle, RotateCcw,
+  Eye, X, Tag, Loader2, Video, Image as ImageIcon
+} from 'lucide-react';
 import AdminLayout from '../components/header';
 
 const targetHostname = window.location.hostname || '127.0.0.1';
@@ -23,6 +26,34 @@ const STATUS_CHIP = {
 };
 
 const capitalize = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
+const prettify = (v) => capitalize(String(v || '').replace(/_/g, ' '));
+
+const CATEGORY_MAP = {
+  road_accident: 'Road Accident',
+  fire: 'Fire',
+  natural_hazard: 'Flooding and Natural Hazards',
+  flooding_and_natural_hazards: 'Flooding and Natural Hazards',
+  medical_emergency: 'Medical Emergency',
+  infrastructure_hazard: 'Infrastructure Hazard',
+  public_safety: 'Public Safety Incident',
+  other: 'Other'
+};
+const categoryName = (c) => (c ? CATEGORY_MAP[String(c).toLowerCase()] || prettify(c) : 'N/A');
+
+const formatDateTime = (v) => {
+  if (!v) return '—';
+  const d = new Date(v);
+  return isNaN(d.getTime())
+    ? String(v)
+    : d.toLocaleString('en-US', { month: 'short', day: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
+};
+
+const DetailRow = ({ label, children, last = false }) => (
+  <div className={`flex justify-between gap-4 py-1.5 ${last ? '' : 'border-b border-gray-200/60'}`}>
+    <span className="font-bold uppercase text-gray-400">{label}</span>
+    <span className="font-bold text-gray-800 text-right">{children}</span>
+  </div>
+);
 
 const readCachedPairs = () => {
   try {
@@ -68,6 +99,8 @@ export default function DuplicatesPage() {
   const [busyIds, setBusyIds] = useState([]); // pair ids with a request in flight
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [inspect, setInspect] = useState(null); // { base, detail, videoUrl, loading, error }
+  const inspectIdRef = useRef(null);
 
   const pendingPairs = pairs.filter((p) => p.status === 'pending');
   const reviewedPairs = pairs.filter((p) => p.status !== 'pending');
@@ -90,7 +123,7 @@ export default function DuplicatesPage() {
 
     try {
       // 50 pairs per request (the backend maximum) instead of the default 10: 5x fewer requests
-    let url = `${API_BASE_URL}${DUPLICATES_URL}?page_size=50`;
+      let url = `${API_BASE_URL}${DUPLICATES_URL}?page_size=50`;
       const all = [];
       let failed = null;
 
@@ -228,6 +261,47 @@ export default function DuplicatesPage() {
     }
   };
 
+  // The pairs already contain the full reports (not just ids). Opening one also loads the detail endpoint,
+  // which adds the resident (username, email, contact) and the signed media URLs.
+  const openInspect = async (report) => {
+    const id = report?.id;
+    if (!id) return;
+    inspectIdRef.current = id;
+    setInspect({ base: report, detail: null, videoUrl: null, loading: true, error: '' });
+
+    const patch = (changes) =>
+      setInspect((prev) => (prev && prev.base.id === id ? { ...prev, ...changes } : prev));
+
+    try {
+      const res = await authFetch(`${API_BASE_URL}/api/reports/admin/${id}/`, token);
+      if (inspectIdRef.current !== id) return;
+
+      if (res && res.ok) {
+        const detail = await res.json();
+        if (inspectIdRef.current !== id) return;
+        patch({ detail, loading: false });
+
+        if (detail.video_thumbnail_url) {
+          const vr = await authFetch(`${API_BASE_URL}/api/reports/admin/${id}/video-url/`, token);
+          if (vr && vr.ok && inspectIdRef.current === id) {
+            const v = await vr.json();
+            if (v.video_url) patch({ videoUrl: v.video_url });
+          }
+        }
+      } else {
+        patch({ loading: false, error: `Could not load full report details (HTTP ${res ? res.status : 'no response'}).` });
+      }
+    } catch (err) {
+      console.warn('Failed to load report details:', err);
+      if (inspectIdRef.current === id) patch({ loading: false, error: 'Could not load full report details.' });
+    }
+  };
+
+  const closeInspect = () => {
+    inspectIdRef.current = null;
+    setInspect(null);
+  };
+
   if (!token) {
     return <div className="min-h-screen bg-[#1a1a1a] flex items-center justify-center text-gray-400 font-bold">Redirecting...</div>;
   }
@@ -346,6 +420,21 @@ export default function DuplicatesPage() {
               const matchScorePercent = Math.round((dup.similarity_score || 0) * 100);
               const isBusy = busyIds.includes(dup.id);
 
+              const viewButton = (rep) => (
+                <button
+                  onClick={() => openInspect(rep)}
+                  className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-gray-100 border border-gray-300 text-gray-700 rounded-lg text-xs font-bold transition-all cursor-pointer"
+                >
+                  <Eye className="w-3.5 h-3.5" /> View Report
+                </button>
+              );
+
+              // The API does not return category_match, so it is worked out from the two reports
+              const categoryMatch =
+                primary.category && candidate.category
+                  ? (primary.category === candidate.category ? 'Same' : 'Different')
+                  : 'N/A';
+
               const markDuplicateButton = (
                 <button
                   onClick={() => handleResolveDuplicate(dup, 'confirmed')}
@@ -437,8 +526,10 @@ export default function DuplicatesPage() {
                       <h4 className="font-bold text-gray-900 text-sm">{primary.description || 'Report Summary'}</h4>
                       <div className="mt-3 space-y-1 text-xs text-gray-500 font-medium">
                         <div className="flex items-center gap-1.5"><Clock className="w-3.5 h-3.5 text-gray-400" /> {primary.created_at ? new Date(primary.created_at).toLocaleString() : 'Recent'}</div>
-                        <div className="flex items-center gap-1.5"><MapPin className="w-3.5 h-3.5 text-gray-400" /> Brgy. {primary.barangay || 'Angeles City'}</div>
+                        <div className="flex items-center gap-1.5"><MapPin className="w-3.5 h-3.5 text-gray-400" /> Brgy. {primary.barangay || 'Angeles City'}{primary.street ? ` · ${primary.street}` : ''}</div>
+                        <div className="flex items-center gap-1.5"><Tag className="w-3.5 h-3.5 text-gray-400" /> {categoryName(primary.category)}</div>
                       </div>
+                      {viewButton(primary)}
                     </div>
 
                     {/* CANDIDATE DUPLICATE (LATER REPORT) */}
@@ -454,14 +545,16 @@ export default function DuplicatesPage() {
                       <h4 className="font-bold text-gray-900 text-sm">{candidate.description || 'Duplicate Report Summary'}</h4>
                       <div className="mt-3 space-y-1 text-xs text-gray-500 font-medium">
                         <div className="flex items-center gap-1.5"><Clock className="w-3.5 h-3.5 text-amber-500" /> {candidate.created_at ? new Date(candidate.created_at).toLocaleString() : 'Recent'}</div>
-                        <div className="flex items-center gap-1.5"><MapPin className="w-3.5 h-3.5 text-amber-500" /> Brgy. {candidate.barangay || 'Angeles City'}</div>
+                        <div className="flex items-center gap-1.5"><MapPin className="w-3.5 h-3.5 text-amber-500" /> Brgy. {candidate.barangay || 'Angeles City'}{candidate.street ? ` · ${candidate.street}` : ''}</div>
+                        <div className="flex items-center gap-1.5"><Tag className="w-3.5 h-3.5 text-amber-500" /> {categoryName(candidate.category)}</div>
                       </div>
+                      {viewButton(candidate)}
                     </div>
 
                   </div>
 
                   {/* ALGORITHMIC METRIC SCORES */}
-                  <div className="grid grid-cols-3 gap-2 mt-4 pt-3 border-t border-gray-100 text-center">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4 pt-3 border-t border-gray-100 text-center">
                     <div className="bg-gray-50 rounded-lg p-2">
                       <span className="text-[10px] font-bold text-gray-400 block uppercase">Spatial Distance</span>
                       <span className="text-xs font-black text-gray-800">{Math.round(dup.distance_meters || 0)}m</span>
@@ -474,6 +567,10 @@ export default function DuplicatesPage() {
                       <span className="text-[10px] font-bold text-gray-400 block uppercase">Jaccard Text Sim</span>
                       <span className="text-xs font-black text-gray-800">{Math.round((dup.description_similarity || 0) * 100)}%</span>
                     </div>
+                    <div className="bg-gray-50 rounded-lg p-2">
+                      <span className="text-[10px] font-bold text-gray-400 block uppercase">Category</span>
+                      <span className="text-xs font-black text-gray-800">{categoryMatch}</span>
+                    </div>
                   </div>
 
                 </div>
@@ -483,6 +580,137 @@ export default function DuplicatesPage() {
         </div>
 
       </div>
+
+      {/* REPORT INSPECTION MODAL */}
+      {inspect && (() => {
+        const base = inspect.base;
+        const d = inspect.detail || {};
+        const r = { ...base, ...d };
+        const status = String(r.status || '').toLowerCase();
+        const user = d.user || null;
+        const residentName = user
+          ? `${user.first_name || ''} ${user.last_name || ''}`.trim() || user.username
+          : `${base.user?.first_name || ''} ${base.user?.last_name || ''}`.trim();
+        const lat = parseFloat(r.latitude);
+        const lng = parseFloat(r.longitude);
+        const hasCoords = !isNaN(lat) && !isNaN(lng);
+        const val = (v) => (inspect.loading ? 'Loading...' : (v || '—'));
+
+        return (
+          <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-3 sm:p-4 overflow-y-auto">
+            <div className="bg-white rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden border border-gray-100 flex flex-col max-h-[90vh] my-auto">
+
+              <div className="p-4 sm:p-5 border-b border-gray-100 flex items-center justify-between gap-3 bg-gray-50/50 shrink-0">
+                <div>
+                  <h3 className="font-black text-lg text-gray-900">Report ID #{r.id}</h3>
+                  <p className="text-xs text-gray-400 font-semibold mt-0.5 flex items-center gap-2">
+                    <span>{formatDateTime(r.created_at)}</span>
+                    <span>•</span>
+                    <span className={`px-1.5 py-0.5 rounded font-bold ${STATUS_CHIP[status] || 'bg-gray-200 text-gray-600'}`}>{capitalize(status) || '—'}</span>
+                  </p>
+                </div>
+                <button
+                  onClick={closeInspect}
+                  className="p-2 rounded-lg bg-gray-200 hover:bg-gray-300 text-gray-700 cursor-pointer"
+                  title="Close"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="p-4 sm:p-5 overflow-y-auto space-y-5">
+
+                {inspect.error && (
+                  <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-[11px] font-semibold">
+                    {inspect.error}
+                  </div>
+                )}
+
+                <div>
+                  <h4 className="font-black text-sm text-gray-900 mb-2">Media Attachments</h4>
+                  {inspect.loading ? (
+                    <div className="p-8 bg-gray-50 rounded-xl border border-gray-200 flex items-center justify-center gap-2 text-[#b32d2d] text-xs font-semibold">
+                      <Loader2 className="animate-spin" size={20} /> Loading report media...
+                    </div>
+                  ) : d.image_url ? (
+                    <div className="rounded-xl overflow-hidden border border-gray-200 max-h-72 bg-black flex items-center justify-center">
+                      <img src={d.image_url} alt="Incident evidence" className="max-h-72 object-contain w-full" />
+                    </div>
+                  ) : d.video_thumbnail_url ? (
+                    <div className="rounded-xl overflow-hidden border border-gray-200 max-h-72 bg-black flex items-center justify-center">
+                      {inspect.videoUrl ? (
+                        <video src={inspect.videoUrl} controls className="max-h-72 w-full object-contain" preload="metadata" />
+                      ) : (
+                        <div className="relative w-full flex items-center justify-center">
+                          <img src={d.video_thumbnail_url} alt="Video thumbnail" className="max-h-72 w-full object-contain brightness-75" />
+                          <div className="absolute flex items-center gap-1.5 bg-black/60 px-3 py-1.5 rounded-lg text-white text-xs font-bold">
+                            <Video size={16} className="text-red-500" /> Loading video...
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="p-5 bg-gray-50 rounded-xl border border-dashed border-gray-200 flex flex-col items-center text-gray-400">
+                      <ImageIcon size={24} className="mb-1 text-gray-300" />
+                      <span className="text-xs font-semibold">No image or video attached.</span>
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <h4 className="font-black text-sm text-gray-900 mb-2">Incident Description</h4>
+                  <div className="p-3 bg-gray-50 rounded-xl border border-gray-100 text-xs text-gray-700 leading-relaxed font-medium">
+                    {capitalize(r.description || '') || 'No additional description provided.'}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <h4 className="font-black text-sm text-gray-900 mb-2">Report Details</h4>
+                    <div className="bg-gray-50 rounded-xl p-3 border border-gray-100 text-xs">
+                      <DetailRow label="Category">{categoryName(r.category)}</DetailRow>
+                      <DetailRow label="Barangay">Brgy. {r.barangay || '—'}</DetailRow>
+                      <DetailRow label="Street">{r.street || '—'}</DetailRow>
+                      <DetailRow label="Coordinates">{hasCoords ? `${lat.toFixed(6)}, ${lng.toFixed(6)}` : '—'}</DetailRow>
+                      <DetailRow label="Ongoing At">{formatDateTime(r.ongoing_at)}</DetailRow>
+                      {status === 'resolved' && <DetailRow label="Resolved At">{formatDateTime(r.resolved_at)}</DetailRow>}
+                      {status === 'dismissed' && (
+                        <>
+                          <DetailRow label="Dismissed At">{formatDateTime(r.dismissed_at)}</DetailRow>
+                          <DetailRow label="Dismissal Reason" last>{r.dismissal_reason ? prettify(r.dismissal_reason) : '—'}</DetailRow>
+                        </>
+                      )}
+                      {status !== 'dismissed' && <DetailRow label="Created At" last>{formatDateTime(r.created_at)}</DetailRow>}
+                    </div>
+                    {hasCoords && (
+                      <a
+                        href={`https://www.google.com/maps?q=${lat},${lng}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-block mt-2 text-[11px] font-bold text-blue-600 hover:text-blue-800 underline"
+                      >
+                        Open in Google Maps ↗
+                      </a>
+                    )}
+                  </div>
+
+                  <div>
+                    <h4 className="font-black text-sm text-gray-900 mb-2">Resident Details</h4>
+                    <div className="bg-gray-50 rounded-xl p-3 border border-gray-100 text-xs">
+                      <DetailRow label="Name">{residentName || '—'}</DetailRow>
+                      <DetailRow label="Username">{val(user?.username)}</DetailRow>
+                      <DetailRow label="Email">{val(user?.email)}</DetailRow>
+                      <DetailRow label="Contact Number">{val(user?.contact_number)}</DetailRow>
+                      <DetailRow label="Barangay" last>{val(user?.residential_barangay ? `Brgy. ${user.residential_barangay}` : '')}</DetailRow>
+                    </div>
+                  </div>
+                </div>
+
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </AdminLayout>
   );
 }
