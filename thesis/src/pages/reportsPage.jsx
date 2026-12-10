@@ -27,14 +27,14 @@ const getApiBaseUrl = () => {
 const API_BASE_URL = getApiBaseUrl();
 
 // CACHE KEYS
-// v14: the list is paginated ({ count, results }); only page 1 at the default page size is cached
-const CACHE_KEY_REPORTS = 'cache_admin_reports_v14';
+// v15: reports now carry `street`; the list is paginated ({ count, results }) and only page 1 at the default page size is cached
+const CACHE_KEY_REPORTS = 'cache_admin_reports_v15';
 const CACHE_KEY_UNITS = 'cache_admin_units_v2';
 const MAX_ALL_REPORT_PAGES = 30; // up to 1,500 reports (respects 60 req/min throttle)
 
 // Remove caches left behind by older versions of this page.
 try {
-  ['cache_admin_reports_v12', 'cache_admin_reports_v13', 'cache_admin_users_map_v10', 'cache_admin_users_map_v11', 'cache_admin_phones_map_v1']
+  ['cache_admin_reports_v12', 'cache_admin_reports_v13', 'cache_admin_reports_v14', 'cache_admin_users_map_v10', 'cache_admin_users_map_v11', 'cache_admin_phones_map_v1']
     .forEach((key) => sessionStorage.removeItem(key));
 } catch {
   /* ignore */
@@ -47,19 +47,19 @@ const redMarkerIcon = L.divIcon({
   iconAnchor: [9, 9]
 });
 
+// Only used when a report has no usable coordinates (barangay names match the backend's Barangay choices)
 const barangayCoordsFallback = {
-  'Santa Trinidad': [15.1320, 120.5950],
   'Sta. Trinidad': [15.1320, 120.5950],
   'San Nicolas': [15.140, 120.5910],
-  'Lourdes NorthWest': [15.1410, 120.5810],
+  'Lourdes North West': [15.1410, 120.5810],
   'Claro M. Recto': [15.1420, 120.5990]
 };
+const DEFAULT_MAP_CENTER = [15.1320, 120.5950];
 
 export const ANGELES_BARANGAYS = [
-  "Santa Trinidad",
   "Sta. Trinidad",
   "San Nicolas",
-  "Lourdes NorthWest",
+  "Lourdes North West",
   "Claro M. Recto"
 ];
 
@@ -317,12 +317,14 @@ export default function ReportsPage() {
   const getReasonLabel = (value) =>
     dismissalReasons.find(r => r.value === value)?.label || prettify(value);
 
+  // The street the resident reported (Report.street). Falls back to the coordinates for older reports without one.
+  const getStreetText = (report) => (report?.street ? String(report.street).trim() : '');
+
   const getExactAddressSubtitle = (report) => {
     if (!report) return 'Exact address not specified';
-    if (report.exact_address && report.exact_address.trim() !== '') return report.exact_address;
-    if (report.address && report.address.trim() !== '') return report.address;
-    if (report.street && report.street.trim() !== '') return `St: ${report.street}`;
-    if (report.location_name && report.location_name.trim() !== '') return report.location_name;
+
+    const street = getStreetText(report);
+    if (street) return street;
 
     const lat = parseFloat(report.latitude);
     const lng = parseFloat(report.longitude);
@@ -573,7 +575,7 @@ export default function ReportsPage() {
     let reportLng = parseFloat(report.longitude);
 
     if (isNaN(reportLat) || isNaN(reportLng) || reportLat === 0 || reportLng === 0) {
-      const fallback = barangayCoordsFallback[report.barangay || report.location] || [15.1320, 120.5950];
+      const fallback = barangayCoordsFallback[report.barangay || report.location] || DEFAULT_MAP_CENTER;
       reportLat = fallback[0];
       reportLng = fallback[1];
     }
@@ -852,10 +854,11 @@ export default function ReportsPage() {
     const resolvedCatName = getCategoryName(report);
     const categoryText = resolvedCatName.toLowerCase();
     const barangayText = (report.barangay || report.location || '').toLowerCase();
+    const streetText = getStreetText(report).toLowerCase();
     const posterText = getReporterName(report).toLowerCase();
     const query = searchQuery.trim().toLowerCase();
 
-    const matchedSearch = reportText.includes(query) || categoryText.includes(query) || barangayText.includes(query) || posterText.includes(query) || String(report.id).includes(query);
+    const matchedSearch = reportText.includes(query) || categoryText.includes(query) || barangayText.includes(query) || streetText.includes(query) || posterText.includes(query) || String(report.id).includes(query);
     const currentStat = String(report.status).toLowerCase();
     
     let matchedStatus = true;
@@ -927,10 +930,10 @@ export default function ReportsPage() {
 
   let modalLat = parseFloat(selectedReport?.latitude);
   let modalLng = parseFloat(selectedReport?.longitude);
-  const selectedBrgy = selectedReport?.barangay || selectedReport?.location || 'Santa Trinidad';
+  const selectedBrgy = selectedReport?.barangay || selectedReport?.location || 'Not specified';
 
   if (isNaN(modalLat) || isNaN(modalLng) || modalLat === 0 || modalLng === 0) {
-    const fallback = barangayCoordsFallback[selectedBrgy] || [15.1320, 120.5950];
+    const fallback = barangayCoordsFallback[selectedBrgy] || DEFAULT_MAP_CENTER;
     modalLat = fallback[0];
     modalLng = fallback[1];
   }
@@ -971,7 +974,7 @@ export default function ReportsPage() {
               <Search size={18} className="text-gray-400 ml-3 shrink-0" />
               <input 
                 type="text" 
-                placeholder="Search by category, resident, description..." 
+                placeholder="Search by category, resident, street, description..." 
                 value={searchQuery} 
                 onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }} 
                 className="w-full py-2 px-3 text-xs font-medium text-gray-700 focus:outline-none" 
@@ -1094,7 +1097,10 @@ export default function ReportsPage() {
                           <div className="font-bold text-gray-900 text-xs">
                             {getCategoryName(report)}
                           </div>
-                          <div className="text-[11px] text-gray-400 font-medium mt-0.5 truncate max-w-[220px]">
+                          <div
+                            className="text-[11px] text-gray-400 font-medium mt-0.5 truncate max-w-[220px]"
+                            title={getExactAddressSubtitle(report)}
+                          >
                             {getExactAddressSubtitle(report)}
                           </div>
                         </td>
@@ -1109,7 +1115,7 @@ export default function ReportsPage() {
                         <td className="py-3.5 px-4 sm:px-5 text-xs font-bold text-gray-800 whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
                             <MapPin size={13} className="text-red-500 shrink-0" />
-                            <span>Brgy. {report.barangay || report.location || 'Santa Trinidad'}</span>
+                            <span>Brgy. {report.barangay || report.location || 'Not specified'}</span>
                           </div>
                         </td>
 
@@ -1163,6 +1169,7 @@ export default function ReportsPage() {
         const statusLabel = normalizeStatus(selectedReport.status);
         const resident = getResident(selectedReport);
         const residentValue = (value) => (isDetailLoading ? 'Loading...' : (value || '—'));
+        const modalStreet = getStreetText(detailData || selectedReport);
         return (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-3 sm:p-4 animate-fade-in overflow-y-auto">
           <div className="bg-white rounded-2xl w-full max-w-4xl shadow-2xl overflow-hidden border border-gray-100 flex flex-col max-h-[90vh] my-auto">
@@ -1276,6 +1283,7 @@ export default function ReportsPage() {
                     <div className="bg-gray-50 rounded-xl p-4 border border-gray-100 text-xs">
                       <DetailRow label="Category">{getCategoryName(selectedReport)}</DetailRow>
                       <DetailRow label="Location Area">Brgy. {selectedReport.barangay || selectedReport.location || 'Angeles City'}</DetailRow>
+                      <DetailRow label="Street">{modalStreet || '—'}</DetailRow>
                       <DetailRow label="Coordinates">{modalLat.toFixed(6)}, {modalLng.toFixed(6)}</DetailRow>
                       <DetailRow label="Status">
                         <span className={`font-black uppercase ${STATUS_TEXT_CLASS[statusLabel]}`}>{statusLabel}</span>
@@ -1353,6 +1361,7 @@ export default function ReportsPage() {
                       <Marker position={[modalLat, modalLng]} icon={redMarkerIcon}>
                         <Popup>
                           <div className="font-bold text-xs">{getCategoryName(selectedReport)}</div>
+                          {modalStreet && <div className="text-[10px] text-gray-600">{modalStreet}</div>}
                           <div className="text-[10px] text-gray-500">Brgy. {selectedBrgy}</div>
                         </Popup>
                       </Marker>
