@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { 
-  ShieldCheck, UserPlus, Search, Trash2, 
+  ShieldCheck, UserPlus, Search, ShieldAlert, Pencil,
   Eye, EyeOff, CheckCircle, XCircle, Phone, MapPin, X, AlertCircle, Loader2, Lock, RefreshCw, AlertTriangle
 } from 'lucide-react';
 
@@ -215,6 +215,8 @@ export default function SuperAdminPage() {
   // Modal States
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState('create');
+  // An existing admin record opens read-only; "Edit" unlocks the fields. A new admin is always editable.
+  const [isEditing, setIsEditing] = useState(true);
   const [selectedAdmin, setSelectedAdmin] = useState(null);
   const [confirmCreate, setConfirmCreate] = useState(false);
 
@@ -364,27 +366,12 @@ export default function SuperAdminPage() {
     ? formData.barangay
     : barangayOptions[0];
 
-  // Modal Openers
-  const openCreateModal = () => {
-    setModalMode('create');
-    setShowPassword(false);
-    setShowConfirmPassword(false);
-    setConfirmCreate(false);
-    setFormData({ ...EMPTY_FORM, barangay: barangayOptions[0] });
-    setFormError('');
-    setIsModalOpen(true);
-  };
-
-  const openEditModal = (admin) => {
+  // Builds the form values for an existing admin
+  const buildFormFromAdmin = (admin) => {
     const rawBrgy = getAdminBarangay(admin) || '';
     const currentBrgy =
       barangayOptions.find((b) => b.normalize('NFC') === rawBrgy.normalize('NFC')) || null;
-    setModalMode('edit');
-    setShowPassword(false);
-    setShowConfirmPassword(false);
-    setConfirmCreate(false);
-    setSelectedAdmin(admin);
-    setFormData({
+    return {
       username: admin.username || '',
       email: admin.email || '',
       password: '',
@@ -393,9 +380,41 @@ export default function SuperAdminPage() {
       last_name: admin.last_name || '',
       barangay: currentBrgy || barangayOptions[0],
       contact_number: getAdminContact(admin) || ''
-    });
+    };
+  };
+
+  // Modal Openers
+  const openCreateModal = () => {
+    setModalMode('create');
+    setIsEditing(true);
+    setShowPassword(false);
+    setShowConfirmPassword(false);
+    setConfirmCreate(false);
+    setFormData({ ...EMPTY_FORM, barangay: barangayOptions[0] });
     setFormError('');
     setIsModalOpen(true);
+  };
+
+  // An existing admin opens in read-only view mode (use the Edit button to change it)
+  const openEditModal = (admin) => {
+    setModalMode('edit');
+    setIsEditing(false);
+    setShowPassword(false);
+    setShowConfirmPassword(false);
+    setConfirmCreate(false);
+    setSelectedAdmin(admin);
+    setFormData(buildFormFromAdmin(admin));
+    setFormError('');
+    setIsModalOpen(true);
+  };
+
+  // Leave edit mode without saving: restore the saved values and go back to the read-only view
+  const cancelEditing = () => {
+    if (selectedAdmin) setFormData(buildFormFromAdmin(selectedAdmin));
+    setShowPassword(false);
+    setShowConfirmPassword(false);
+    setFormError('');
+    setIsEditing(false);
   };
 
   const openStatusConfirmModal = (admin) => {
@@ -437,6 +456,7 @@ export default function SuperAdminPage() {
 
   const handleFormSubmit = (e) => {
     e.preventDefault();
+    if (!isEditing) return; // read-only view: nothing to submit
     setFormError('');
     const err = validateForm();
     if (err) {
@@ -614,6 +634,17 @@ export default function SuperAdminPage() {
   const passwordsMismatch =
     formData.confirm_password.length > 0 && formData.confirm_password !== formData.password;
 
+  // Field styling: editable fields are white, read-only ones are greyed out
+  const fieldClass = (extra = '') =>
+    `w-full border rounded-xl p-2.5 text-xs outline-none ${
+      isEditing
+        ? 'border-gray-200 text-gray-800 focus:border-[#b32d2d] bg-white'
+        : 'border-gray-200 text-gray-600 bg-gray-50 cursor-not-allowed'
+    } ${extra}`;
+
+  const modalTitle =
+    modalMode === 'create' ? 'Register New Admin' : isEditing ? 'Update Admin Record' : 'Admin Record';
+
   return (
     <AdminLayout>
       <div className="p-4 sm:p-6 lg:p-8 h-full overflow-y-auto bg-[#f3f4f6] font-sans flex flex-col">
@@ -703,7 +734,7 @@ export default function SuperAdminPage() {
                   <th className="py-3.5 px-4 sm:px-6 min-w-[160px] whitespace-nowrap">Assigned Barangay</th>
                   <th className="py-3.5 px-4 sm:px-6 whitespace-nowrap">Contact Number</th>
                   <th className="py-3.5 px-4 sm:px-6 whitespace-nowrap">Status</th>
-                  <th className="py-3.5 px-4 sm:px-6 text-right whitespace-nowrap w-24">Actions</th>
+                  <th className="py-3.5 px-4 sm:px-6 text-center whitespace-nowrap w-40">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 text-xs text-gray-600">
@@ -737,7 +768,7 @@ export default function SuperAdminPage() {
                         key={admin.id} 
                         onClick={() => openEditModal(admin)}
                         className="hover:bg-gray-50/80 transition-colors cursor-pointer"
-                        title="Click to edit admin details"
+                        title="Click to view admin details"
                       >
                         <td className="py-3.5 sm:py-4 px-4 sm:px-6">
                           <div className="font-bold text-gray-800 text-sm">
@@ -765,18 +796,24 @@ export default function SuperAdminPage() {
                             {isActive ? 'Active' : 'Disabled'}
                           </span>
                         </td>
-                        <td className="py-3.5 sm:py-4 px-4 sm:px-6 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                          <div className="flex items-center justify-end">
-                            <button 
-                              onClick={() => openStatusConfirmModal(admin)} 
-                              className={`p-1.5 rounded-lg transition-all cursor-pointer ${
-                                isActive ? 'bg-red-50 hover:bg-red-100 text-red-600' : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-600'
-                              }`}
-                              title={isActive ? "Disable / Suspend Admin" : "Activate Admin Account"}
+                        <td className="py-3.5 sm:py-4 px-4 sm:px-6 text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                          {isActive ? (
+                            <button
+                              onClick={() => openStatusConfirmModal(admin)}
+                              className="px-3 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-bold text-[11px] sm:text-xs uppercase tracking-tight rounded flex items-center gap-1.5 mx-auto transition-all active:scale-95 shadow-xs cursor-pointer"
+                              title="Suspend this admin account"
                             >
-                              <Trash2 size={14} />
+                              <ShieldAlert size={13} /> Suspend
                             </button>
-                          </div>
+                          ) : (
+                            <button
+                              onClick={() => openStatusConfirmModal(admin)}
+                              className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold text-[11px] sm:text-xs uppercase tracking-tight rounded flex items-center gap-1.5 mx-auto transition-all active:scale-95 shadow-xs cursor-pointer"
+                              title="Re-activate this admin account"
+                            >
+                              <ShieldCheck size={13} /> Re-activate
+                            </button>
+                          )}
                         </td>
                       </tr>
                     );
@@ -788,7 +825,7 @@ export default function SuperAdminPage() {
         </div>
       </div>
 
-      {/* EDIT / CREATE MODAL */}
+      {/* VIEW / EDIT / CREATE MODAL */}
       {isModalOpen && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center z-50 p-3 sm:p-4">
           <div className="bg-white rounded-2xl w-full max-w-lg shadow-xl overflow-hidden flex flex-col max-h-[90vh] my-auto">
@@ -798,9 +835,7 @@ export default function SuperAdminPage() {
               <div className="flex items-center justify-between border-b border-gray-100 pb-4 mb-5 shrink-0">
                 <div className="flex items-center gap-2.5">
                   <ShieldCheck size={22} className="text-[#b32d2d]" />
-                  <h3 className="font-bold text-sm sm:text-base text-gray-900">
-                    {modalMode === 'create' ? 'Register New Admin' : 'Update Admin Record'}
-                  </h3>
+                  <h3 className="font-bold text-sm sm:text-base text-gray-900">{modalTitle}</h3>
                 </div>
                 <X size={18} className="text-gray-400 hover:text-gray-600 cursor-pointer" onClick={() => setIsModalOpen(false)} />
               </div>
@@ -811,7 +846,7 @@ export default function SuperAdminPage() {
                 </div>
               )}
 
-              {/* Create / Edit Form Mode */}
+              {/* View / Create / Edit Form */}
               <form onSubmit={handleFormSubmit} className="space-y-4 text-xs flex-1">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
@@ -819,9 +854,10 @@ export default function SuperAdminPage() {
                     <input 
                       type="text" 
                       required
+                      readOnly={!isEditing}
                       value={formData.first_name} 
                       onChange={(e) => setFormData({ ...formData, first_name: e.target.value })}
-                      className="w-full border border-gray-200 rounded-xl p-2.5 text-xs text-gray-800 outline-none focus:border-[#b32d2d]" 
+                      className={fieldClass()} 
                     />
                   </div>
                   <div>
@@ -829,9 +865,10 @@ export default function SuperAdminPage() {
                     <input 
                       type="text" 
                       required
+                      readOnly={!isEditing}
                       value={formData.last_name} 
                       onChange={(e) => setFormData({ ...formData, last_name: e.target.value })}
-                      className="w-full border border-gray-200 rounded-xl p-2.5 text-xs text-gray-800 outline-none focus:border-[#b32d2d]" 
+                      className={fieldClass()} 
                     />
                   </div>
                 </div>
@@ -841,70 +878,75 @@ export default function SuperAdminPage() {
                   <input 
                     type="text" 
                     required
+                    readOnly={!isEditing}
                     value={formData.username} 
                     onChange={(e) => setFormData({ ...formData, username: e.target.value })}
-                    className="w-full border border-gray-200 rounded-xl p-2.5 text-xs text-gray-800 outline-none focus:border-[#b32d2d]" 
+                    className={fieldClass()} 
                   />
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-[11px] font-bold text-gray-600 block mb-1">
-                      Password {modalMode === 'edit' && <span className="text-[10px] text-gray-400 font-normal">(leave blank to keep)</span>}
-                    </label>
-                    <div className="relative">
-                      <input 
-                        type={showPassword ? "text" : "password"} 
-                        required={modalMode === 'create'}
-                        value={formData.password} 
-                        onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                        className="w-full border border-gray-200 rounded-xl p-2.5 pr-9 text-xs text-gray-800 outline-none focus:border-[#b32d2d]" 
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword(!showPassword)}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 focus:outline-none cursor-pointer"
-                        tabIndex={-1}
-                      >
-                        {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                      </button>
+                {/* Password fields only exist while creating or editing */}
+                {isEditing && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[11px] font-bold text-gray-600 block mb-1">
+                        Password {modalMode === 'edit' && <span className="text-[10px] text-gray-400 font-normal">(leave blank to keep)</span>}
+                      </label>
+                      <div className="relative">
+                        <input 
+                          type={showPassword ? "text" : "password"} 
+                          required={modalMode === 'create'}
+                          value={formData.password} 
+                          onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                          className="w-full border border-gray-200 rounded-xl p-2.5 pr-9 text-xs text-gray-800 outline-none focus:border-[#b32d2d]" 
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword(!showPassword)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 focus:outline-none cursor-pointer"
+                          tabIndex={-1}
+                        >
+                          {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                        </button>
+                      </div>
                     </div>
-                  </div>
 
-                  <div>
-                    <label className="text-[11px] font-bold text-gray-600 block mb-1">Confirm Password</label>
-                    <div className="relative">
-                      <input 
-                        type={showConfirmPassword ? "text" : "password"} 
-                        required={modalMode === 'create' || formData.password.length > 0}
-                        value={formData.confirm_password} 
-                        onChange={(e) => setFormData({ ...formData, confirm_password: e.target.value })}
-                        className={`w-full border rounded-xl p-2.5 pr-9 text-xs text-gray-800 outline-none focus:border-[#b32d2d] ${
-                          passwordsMismatch ? 'border-red-300' : 'border-gray-200'
-                        }`}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 focus:outline-none cursor-pointer"
-                        tabIndex={-1}
-                      >
-                        {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                      </button>
+                    <div>
+                      <label className="text-[11px] font-bold text-gray-600 block mb-1">Confirm Password</label>
+                      <div className="relative">
+                        <input 
+                          type={showConfirmPassword ? "text" : "password"} 
+                          required={modalMode === 'create' || formData.password.length > 0}
+                          value={formData.confirm_password} 
+                          onChange={(e) => setFormData({ ...formData, confirm_password: e.target.value })}
+                          className={`w-full border rounded-xl p-2.5 pr-9 text-xs text-gray-800 outline-none focus:border-[#b32d2d] ${
+                            passwordsMismatch ? 'border-red-300' : 'border-gray-200'
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 focus:outline-none cursor-pointer"
+                          tabIndex={-1}
+                        >
+                          {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                        </button>
+                      </div>
+                      {passwordsMismatch && (
+                        <p className="text-[10px] text-red-600 font-medium mt-1">Passwords do not match.</p>
+                      )}
                     </div>
-                    {passwordsMismatch && (
-                      <p className="text-[10px] text-red-600 font-medium mt-1">Passwords do not match.</p>
-                    )}
                   </div>
-                </div>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="text-[11px] font-bold text-gray-600 block mb-1">Assigned Barangay</label>
                     <select 
                       value={selectedBarangay} 
+                      disabled={!isEditing}
                       onChange={(e) => setFormData({ ...formData, barangay: e.target.value })}
-                      className="w-full border border-gray-200 rounded-xl p-2.5 text-xs text-gray-800 outline-none focus:border-[#b32d2d] bg-white cursor-pointer"
+                      className={fieldClass(isEditing ? 'cursor-pointer' : '')}
                     >
                       {barangayOptions.map((brgy) => (
                         <option key={brgy} value={brgy}>{brgy}</option>
@@ -913,11 +955,12 @@ export default function SuperAdminPage() {
                   </div>
                   <div>
                     <label className="text-[11px] font-bold text-gray-600 block mb-1">
-                      Contact Number <span className="text-[10px] text-gray-400 font-normal">(11 digits)</span>
+                      Contact Number {isEditing && <span className="text-[10px] text-gray-400 font-normal">(11 digits)</span>}
                     </label>
                     <input 
                       type="text" 
                       required
+                      readOnly={!isEditing}
                       maxLength={11}
                       placeholder="09171234567"
                       value={formData.contact_number} 
@@ -925,7 +968,7 @@ export default function SuperAdminPage() {
                         const cleaned = e.target.value.replace(/\D/g, '');
                         setFormData({ ...formData, contact_number: cleaned });
                       }}
-                      className="w-full border border-gray-200 rounded-xl p-2.5 text-xs text-gray-800 outline-none focus:border-[#b32d2d]" 
+                      className={fieldClass()} 
                     />
                   </div>
                 </div>
@@ -934,28 +977,51 @@ export default function SuperAdminPage() {
                   <label className="text-[11px] font-bold text-gray-600 block mb-1">Email Address</label>
                   <input 
                     type="email" 
+                    readOnly={!isEditing}
                     value={formData.email} 
                     onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                    className="w-full border border-gray-200 rounded-xl p-2.5 text-xs text-gray-800 outline-none focus:border-[#b32d2d]" 
+                    className={fieldClass()} 
                   />
                 </div>
 
                 <div className="flex gap-2 pt-3 border-t border-gray-100">
-                  <button 
-                    type="button" 
-                    onClick={() => setIsModalOpen(false)}
-                    className="flex-1 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs rounded-xl transition-colors cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button 
-                    type="submit" 
-                    disabled={submitting}
-                    className="flex-1 py-2.5 bg-[#b32d2d] hover:bg-[#8b2323] text-white font-bold text-xs rounded-xl shadow-xs transition-all disabled:opacity-50 flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    {submitting && <Loader2 className="animate-spin" size={14} />}
-                    {modalMode === 'create' ? 'Create Admin Account' : 'Save Changes'}
-                  </button>
+                  {isEditing ? (
+                    <>
+                      <button 
+                        type="button" 
+                        onClick={modalMode === 'edit' ? cancelEditing : () => setIsModalOpen(false)}
+                        disabled={submitting}
+                        className="flex-1 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        Cancel
+                      </button>
+                      <button 
+                        type="submit" 
+                        disabled={submitting}
+                        className="flex-1 py-2.5 bg-[#b32d2d] hover:bg-[#8b2323] text-white font-bold text-xs rounded-xl shadow-xs transition-all disabled:opacity-50 flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        {submitting && <Loader2 className="animate-spin" size={14} />}
+                        {modalMode === 'create' ? 'Create Admin Account' : 'Save Changes'}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button 
+                        type="button" 
+                        onClick={() => setIsModalOpen(false)}
+                        className="flex-1 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs rounded-xl transition-colors cursor-pointer"
+                      >
+                        Close
+                      </button>
+                      <button 
+                        type="button" 
+                        onClick={() => { setFormError(''); setIsEditing(true); }}
+                        className="flex-1 py-2.5 bg-[#b32d2d] hover:bg-[#8b2323] text-white font-bold text-xs rounded-xl shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Pencil size={13} /> Edit
+                      </button>
+                    </>
+                  )}
                 </div>
               </form>
 

@@ -5,8 +5,8 @@ import { performLogout } from '../utils/logout';
 import { 
   User, 
   Mail, 
-  Phone, 
   MapPin, 
+  Phone,
   Key, 
   ShieldCheck, 
   CheckCircle, 
@@ -19,7 +19,9 @@ import {
   Eye,
   EyeOff,
   RefreshCw,
-  LogOut
+  LogOut,
+  Pencil,
+  AtSign
 } from 'lucide-react';
 
 const API_BASE = 'https://api.aksyon.online';
@@ -73,6 +75,8 @@ export default function AdminProfilePage() {
   const [savingDetails, setSavingDetails] = useState(false);
   const [changingPassword, setChangingPassword] = useState(false);
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
+  const [isLogoutConfirmOpen, setIsLogoutConfirmOpen] = useState(false);
+  const [isEditing, setIsEditing] = useState(false); // the profile is read-only until "Edit Info" is clicked
   const [feedback, setFeedback] = useState({ error: '', success: '', info: '' });
 
   // Calculate privilege state dynamically
@@ -111,6 +115,12 @@ export default function AdminProfilePage() {
     }
   }, [profile]);
 
+  // First and last name shown as one "Name" (e.g. "System Administrator")
+  // Regular admins always see their contact number. The built-in privileged admin has none, so the field is hidden for it.
+  const showContact = !isPrivilegedRole || Boolean(adminData.contact_number);
+
+  const fullName = `${adminData.first_name} ${adminData.last_name}`.trim() || adminData.username || 'System Administrator';
+
   // Password Form State
   const [passwordForm, setPasswordForm] = useState({
     current_password: '',
@@ -132,8 +142,12 @@ export default function AdminProfilePage() {
       : { 'Content-Type': 'application/json' };
   }, []);
 
-  // LOGOUT WORKFLOW (shared with the sidebar logout in components/header.jsx)
-  const handleLogout = () => performLogout(navigate);
+  // LOGOUT WORKFLOW (shared with the sidebar logout in components/header.jsx).
+  // The button first asks "Are you sure?"; the session only ends after the admin confirms.
+  const handleLogout = () => {
+    setIsLogoutConfirmOpen(false);
+    performLogout(navigate);
+  };
 
   const syncProfileState = useCallback((userObj) => {
     const isPriv = checkIsPrivileged(userObj);
@@ -221,10 +235,20 @@ export default function AdminProfilePage() {
     fetchAdminProfile(false);
   };
 
-  // 2. Profile Update Workflow
+  // Leave edit mode and throw away unsaved changes
+  const handleCancelEdit = () => {
+    setIsEditing(false);
+    setAdminData(prev => ({
+      ...prev,
+      email: profile?.email || '',
+      contact_number: profile?.contact_number || profile?.phone_number || ''
+    }));
+  };
+
+  // 2. Profile Update Workflow (only the email is editable)
   const handleProfileUpdate = async (e) => {
     e.preventDefault();
-    if (!isPrivilegedRole) return;
+    if (!isPrivilegedRole || !isEditing) return;
 
     setSavingDetails(true);
     setFeedback({ error: '', success: '', info: '' });
@@ -235,10 +259,8 @@ export default function AdminProfilePage() {
       }
 
       const payload = {
-        first_name: adminData.first_name,
-        last_name: adminData.last_name,
         email: adminData.email.trim(),
-        contact_number: adminData.contact_number.trim(),
+        ...(showContact ? { contact_number: adminData.contact_number.trim() } : {}),
       };
 
       const primaryUrl = isPrivilegedRole
@@ -269,6 +291,7 @@ export default function AdminProfilePage() {
 
       const updatedUser = await res.json().catch(() => ({}));
       syncProfileState({ ...profile, ...payload, ...updatedUser });
+      setIsEditing(false);
 
       setFeedback({
         error: '',
@@ -344,6 +367,9 @@ export default function AdminProfilePage() {
     }
   };
 
+  const readOnlyInputClass =
+    'w-full pl-9 pr-3 py-2 bg-gray-100 border border-gray-200 rounded-xl text-xs text-gray-500 font-medium cursor-not-allowed';
+
   return (
     <AdminLayout>
       <div className="min-h-screen bg-[#f3f4f6] p-6 lg:p-10 font-sans text-gray-800 space-y-6">
@@ -416,14 +442,7 @@ export default function AdminProfilePage() {
                   <Loader2 className="animate-spin text-[#b32d2d]" size={18} />
                 </div>
               ) : (
-                <>
-                  <h2 className="text-base font-black text-gray-900">
-                    {adminData.first_name || adminData.last_name 
-                      ? `${adminData.first_name} ${adminData.last_name}`.trim() 
-                      : adminData.username || 'System Administrator'}
-                  </h2>
-                  <p className="text-xs font-medium text-gray-400 mt-0.5">@{adminData.username || 'admin'}</p>
-                </>
+                <h2 className="text-base font-black text-gray-900">{fullName}</h2>
               )}
             </div>
 
@@ -443,9 +462,9 @@ export default function AdminProfilePage() {
               </div>
             </div>
 
-            {/* Card Bottom Logout Button */}
+            {/* Card Bottom Logout Button (asks for confirmation first) */}
             <button
-              onClick={handleLogout}
+              onClick={() => setIsLogoutConfirmOpen(true)}
               className="mt-4 w-full py-2 bg-red-50 hover:bg-red-100 text-[#b32d2d] border border-red-200 font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer"
             >
               <LogOut size={14} /> Terminate Session (Logout)
@@ -454,76 +473,97 @@ export default function AdminProfilePage() {
 
           {/* Top Right: Officer Profile Information Form */}
           <div className="lg:col-span-8 bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden flex flex-col justify-between h-full">
-            <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
+            <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between gap-3">
               <h2 className="text-sm font-bold text-gray-800 flex items-center gap-2">
                 <User size={16} className="text-[#b32d2d]" /> Officer Profile Information
               </h2>
-              <span className="text-[11px] text-gray-400 font-medium">Auto-synced with station logs</span>
+
+              {isPrivilegedRole && !isEditing ? (
+                <button
+                  type="button"
+                  onClick={() => { setFeedback({ error: '', success: '', info: '' }); setIsEditing(true); }}
+                  className="flex items-center gap-1.5 bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 px-3 py-1.5 rounded-xl text-xs font-bold shadow-xs transition-all active:scale-95 cursor-pointer"
+                >
+                  <Pencil size={13} /> Edit Info
+                </button>
+              ) : (
+                <span className="text-[11px] text-gray-400 font-medium">Auto-synced with station logs</span>
+              )}
             </div>
 
             <form onSubmit={handleProfileUpdate} className="p-6 space-y-4 flex-1 flex flex-col justify-between">
               <div className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">First Name</label>
+                {/* Name (first + last name as one) */}
+                <div>
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">Name</label>
+                  <div className="relative">
+                    <User size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
                     <input
                       type="text"
                       disabled
-                      value={adminData.first_name}
-                      placeholder="Officer first name..."
-                      className="w-full px-3 py-2 bg-gray-100 border border-gray-200 rounded-xl text-xs text-gray-500 font-medium cursor-not-allowed"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">Last Name</label>
-                    <input
-                      type="text"
-                      disabled
-                      value={adminData.last_name}
-                      placeholder="Officer last name..."
-                      className="w-full px-3 py-2 bg-gray-100 border border-gray-200 rounded-xl text-xs text-gray-500 font-medium cursor-not-allowed"
+                      value={fullName}
+                      className={readOnlyInputClass}
                     />
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {/* Username (moved here from the identity card) */}
                   <div>
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">Contact Number</label>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">Username</label>
                     <div className="relative">
-                      <Phone size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                      <AtSign size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
                       <input
                         type="text"
-                        disabled={!isPrivilegedRole}
-                        value={adminData.contact_number}
-                        onChange={(e) => setAdminData({ ...adminData, contact_number: e.target.value })}
-                        placeholder="+63 900 000 0000"
-                        className={`w-full pl-9 pr-3 py-2 border border-gray-200 rounded-xl text-xs font-medium ${
-                          isPrivilegedRole 
-                            ? "bg-gray-50 text-gray-800 focus:outline-none focus:border-[#b32d2d] focus:bg-white cursor-text" 
-                            : "bg-gray-100 text-gray-500 cursor-not-allowed"
-                        }`}
+                        disabled
+                        value={adminData.username}
+                        className={readOnlyInputClass}
                       />
                     </div>
                   </div>
+
+                  {/* Email (the only editable field, and only after "Edit Info") */}
                   <div>
                     <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">Email Address</label>
                     <div className="relative">
                       <Mail size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
                       <input
                         type="email"
-                        disabled={!isPrivilegedRole}
+                        disabled={!isEditing}
                         value={adminData.email}
                         onChange={(e) => setAdminData({ ...adminData, email: e.target.value })}
                         placeholder="admin@aksyon.online"
-                        className={`w-full pl-9 pr-3 py-2 border border-gray-200 rounded-xl text-xs font-medium ${
-                          isPrivilegedRole 
-                            ? "bg-gray-50 text-gray-800 focus:outline-none focus:border-[#b32d2d] focus:bg-white cursor-text" 
-                            : "bg-gray-100 text-gray-500 cursor-not-allowed"
+                        className={`w-full pl-9 pr-3 py-2 border rounded-xl text-xs font-medium ${
+                          isEditing
+                            ? "bg-white border-[#b32d2d]/40 text-gray-800 focus:outline-none focus:border-[#b32d2d] cursor-text"
+                            : "bg-gray-100 border-gray-200 text-gray-500 cursor-not-allowed"
                         }`}
                       />
                     </div>
                   </div>
                 </div>
+
+                <div className={`grid grid-cols-1 gap-4 ${showContact ? 'sm:grid-cols-2' : ''}`}>
+                  {showContact && (
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">Contact Number</label>
+                      <div className="relative">
+                        <Phone size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                        <input
+                          type="text"
+                          disabled={!isEditing}
+                          value={isEditing ? adminData.contact_number : (adminData.contact_number || 'No phone set')}
+                          onChange={(e) => setAdminData({ ...adminData, contact_number: e.target.value })}
+                          placeholder="09171234567"
+                          className={`w-full pl-9 pr-3 py-2 border rounded-xl text-xs font-medium ${
+                            isEditing
+                              ? "bg-white border-[#b32d2d]/40 text-gray-800 focus:outline-none focus:border-[#b32d2d] cursor-text"
+                              : "bg-gray-100 border-gray-200 text-gray-500 cursor-not-allowed"
+                          }`}
+                        />
+                      </div>
+                    </div>
+                  )}
 
                 <div>
                   <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-1.5">Assigned Barangay Jurisdiction</label>
@@ -533,15 +573,24 @@ export default function AdminProfilePage() {
                       type="text"
                       disabled
                       value={adminData.assigned_barangay ? `Brgy. ${adminData.assigned_barangay}` : 'Central Command Station (All Areas)'}
-                      className="w-full pl-9 pr-3 py-2 bg-gray-100 border border-gray-200 rounded-xl text-xs text-gray-500 font-medium cursor-not-allowed"
+                      className={readOnlyInputClass}
                     />
                   </div>
                   <span className="text-[10px] text-gray-400 mt-1 block">Barangay jurisdiction can only be modified by the System Superadmin.</span>
                 </div>
+                </div>
               </div>
 
-              {isPrivilegedRole && (
-                <div className="flex justify-end pt-3 border-t border-gray-100">
+              {isPrivilegedRole && isEditing && (
+                <div className="flex justify-end gap-2 pt-3 border-t border-gray-100">
+                  <button
+                    type="button"
+                    onClick={handleCancelEdit}
+                    disabled={savingDetails}
+                    className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl text-xs font-bold transition-all active:scale-95 cursor-pointer disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
                   <button
                     type="submit"
                     disabled={savingDetails}
@@ -607,6 +656,39 @@ export default function AdminProfilePage() {
         </div>
 
       </div>
+
+      {/* LOGOUT CONFIRMATION MODAL */}
+      {isLogoutConfirmOpen && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[100] p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl border border-gray-100 flex flex-col items-center text-center">
+            <div className="p-3 bg-red-50 text-[#b32d2d] rounded-full mb-4">
+              <LogOut size={28} />
+            </div>
+
+            <h3 className="font-extrabold text-base text-gray-900 mb-1">Log out?</h3>
+            <p className="text-xs text-gray-500 font-medium mb-6 leading-relaxed">
+              Are you sure you want to log out? You will need to sign in again to access the dashboard.
+            </p>
+
+            <div className="flex items-center gap-2 w-full">
+              <button
+                type="button"
+                onClick={() => setIsLogoutConfirmOpen(false)}
+                className="flex-1 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs rounded-xl transition-all active:scale-95 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="flex-1 py-2.5 bg-[#b32d2d] hover:bg-[#8b2323] text-white font-bold text-xs rounded-xl shadow-xs transition-all active:scale-95 cursor-pointer"
+              >
+                Yes, Log Out
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* PASSWORD CHANGE MODAL */}
       {isPasswordModalOpen && (

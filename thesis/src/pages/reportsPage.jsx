@@ -320,21 +320,6 @@ export default function ReportsPage() {
   // The street the resident reported (Report.street). Falls back to the coordinates for older reports without one.
   const getStreetText = (report) => (report?.street ? String(report.street).trim() : '');
 
-  const getExactAddressSubtitle = (report) => {
-    if (!report) return 'Exact address not specified';
-
-    const street = getStreetText(report);
-    if (street) return street;
-
-    const lat = parseFloat(report.latitude);
-    const lng = parseFloat(report.longitude);
-    if (!isNaN(lat) && !isNaN(lng) && lat !== 0 && lng !== 0) {
-      return `${lat.toFixed(6)}, ${lng.toFixed(6)}`;
-    }
-
-    return 'Exact address not specified';
-  };
-
   // Loads the emergency units (every page, 50 per request). It runs once per visit and only when a report is
   // opened, so the Reports page does not request the units just to show the table.
   const ensureEmergencyUnits = useCallback(() => {
@@ -1053,12 +1038,13 @@ export default function ReportsPage() {
         {/* MASTER TABLE CONTAINER */}
         <div className="bg-white rounded-xl border border-gray-200 shadow-xs overflow-hidden flex-1 flex flex-col min-h-0">
           <div className="overflow-x-auto flex-1">
-            <table className="w-full text-left border-collapse min-w-[1150px]">
+            <table className="w-full text-left border-collapse min-w-[1300px]">
               <thead>
                 <tr className="border-b border-gray-200 bg-[#f8fafc] text-gray-800 text-[11px] font-black uppercase tracking-wider select-none">
                   <th className="py-3.5 px-4 sm:px-5 w-20">ID</th>
                   <th className="py-3.5 px-4 sm:px-5 w-48 sm:w-52">CREATED AT</th>
                   <th className="py-3.5 px-4 sm:px-5">INCIDENT CATEGORY</th>
+                  <th className="py-3.5 px-4 sm:px-5 whitespace-nowrap">STREET</th>
                   <th className="py-3.5 px-4 sm:px-5 whitespace-nowrap">POSTER NAME</th>
                   <th className="py-3.5 px-4 sm:px-5 whitespace-nowrap">LOCATION (BARANGAY)</th>
                   <th className="py-3.5 px-4 sm:px-5 text-center whitespace-nowrap">ONGOING AT</th>
@@ -1069,11 +1055,11 @@ export default function ReportsPage() {
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {isTableLoading ? (
-                  <tr><td colSpan="9" className="py-12 text-center text-gray-400 font-bold">{filtersActive ? 'Loading all reports for filtering...' : 'Querying reports database...'}</td></tr>
+                  <tr><td colSpan="10" className="py-12 text-center text-gray-400 font-bold">{filtersActive ? 'Loading all reports for filtering...' : 'Querying reports database...'}</td></tr>
                 ) : filtersActive && allReports === null ? (
-                  <tr><td colSpan="9" className="py-12 text-center text-gray-400 font-medium">Could not load all reports. Click Refresh to try again.</td></tr>
+                  <tr><td colSpan="10" className="py-12 text-center text-gray-400 font-medium">Could not load all reports. Click Refresh to try again.</td></tr>
                 ) : visibleReports.length === 0 ? (
-                  <tr><td colSpan="9" className="py-12 text-center text-gray-400 font-medium">No records matched your filter criteria.</td></tr>
+                  <tr><td colSpan="10" className="py-12 text-center text-gray-400 font-medium">No records matched your filter criteria.</td></tr>
                 ) : (
                   visibleReports.map((report) => {
                     const displayLabel = normalizeStatus(report.status);
@@ -1097,11 +1083,11 @@ export default function ReportsPage() {
                           <div className="font-bold text-gray-900 text-xs">
                             {getCategoryName(report)}
                           </div>
-                          <div
-                            className="text-[11px] text-gray-400 font-medium mt-0.5 truncate max-w-[220px]"
-                            title={getExactAddressSubtitle(report)}
-                          >
-                            {getExactAddressSubtitle(report)}
+                        </td>
+
+                        <td className="py-3.5 px-4 sm:px-5 text-xs font-bold text-gray-800">
+                          <div className="truncate max-w-[200px]" title={getStreetText(report) || undefined}>
+                            {getStreetText(report) || '—'}
                           </div>
                         </td>
 

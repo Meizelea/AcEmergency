@@ -131,6 +131,8 @@ export default function BackupsPage() {
   const [showRestorePassword, setShowRestorePassword] = useState(false);
   const [restoreConfirmText, setRestoreConfirmText] = useState('');
   const [restoreError, setRestoreError] = useState('');
+  // Last "Are you sure?" step that appears after clicking Execute Restore
+  const [finalRestoreConfirmOpen, setFinalRestoreConfirmOpen] = useState(false);
 
   // GET /api/backups/database/list/
   const fetchServerBackups = useCallback(async () => {
@@ -246,12 +248,14 @@ export default function BackupsPage() {
     setShowRestorePassword(false);
     setRestoreConfirmText('');
     setRestoreError('');
+    setFinalRestoreConfirmOpen(false);
     setDumpRestoreModalOpen(true);
   };
 
   const closeRestoreModal = () => {
     if (isRestoring) return;
     setDumpRestoreModalOpen(false);
+    setFinalRestoreConfirmOpen(false);
     setSelectedDumpFilename('');
     setRestorePassword('');
     setRestoreConfirmText('');
@@ -651,9 +655,10 @@ export default function BackupsPage() {
                 Cancel
               </button>
 
+              {/* Opens the final "Are you sure?" step instead of restoring right away */}
               <button
                 type="button"
-                onClick={handleExecuteDumpRestore}
+                onClick={() => setFinalRestoreConfirmOpen(true)}
                 disabled={!canRestore}
                 className="flex-1 py-2.5 bg-[#b32d2d] hover:bg-[#8b2323] text-white font-bold text-xs rounded-xl shadow-xs transition-all active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
               >
@@ -667,6 +672,47 @@ export default function BackupsPage() {
                 Restoring can take a few minutes. Please keep this page open.
               </p>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* FINAL "ARE YOU SURE?" STEP BEFORE THE RESTORE RUNS */}
+      {finalRestoreConfirmOpen && dumpRestoreModalOpen && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[60] p-4 animate-fade-in">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl border border-gray-100 flex flex-col items-center text-center">
+            <div className="p-3 bg-red-50 text-[#b32d2d] rounded-full mb-4">
+              <AlertTriangle size={28} />
+            </div>
+
+            <h3 className="font-extrabold text-base text-gray-900 mb-1">
+              Are you sure you want to restore?
+            </h3>
+
+            <p className="text-xs text-gray-500 font-medium mb-6 leading-relaxed">
+              The database will be replaced with <strong className="text-gray-900 break-all">{selectedDumpFilename}</strong>.
+              Anything saved after this backup was created will be lost, and you will be signed out.
+            </p>
+
+            <div className="flex items-center gap-2 w-full">
+              <button
+                type="button"
+                onClick={() => setFinalRestoreConfirmOpen(false)}
+                className="flex-1 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs rounded-xl transition-all active:scale-95 cursor-pointer"
+              >
+                No, Go Back
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setFinalRestoreConfirmOpen(false);
+                  handleExecuteDumpRestore();
+                }}
+                className="flex-1 py-2.5 bg-[#b32d2d] hover:bg-[#8b2323] text-white font-bold text-xs rounded-xl shadow-xs transition-all active:scale-95 cursor-pointer"
+              >
+                Yes, Restore Now
+              </button>
+            </div>
           </div>
         </div>
       )}

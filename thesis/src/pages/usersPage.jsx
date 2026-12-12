@@ -316,14 +316,15 @@ export default function UsersPage() {
     setIsSuspendModalOpen(true);
   };
 
-  // Reason change resets the detail (no default selection). "Other" has a single implicit detail.
+  // Reason change resets the detail (no default selection) and clears any typed description.
+  // "Other" has a single implicit detail and is the only reason that asks for a description.
   const handleReasonChange = (newReason) => {
     setSuspendError('');
-    setSuspendForm(prev => ({
-      ...prev,
+    setSuspendForm({
       reason: newReason,
-      detail: newReason === 'other' ? 'other_detail' : ''
-    }));
+      detail: newReason === 'other' ? 'other_detail' : '',
+      notes: ''
+    });
   };
 
   // PATCH /api/users/admin/<id>/ (the only real route; the old fallbacks
@@ -400,7 +401,8 @@ export default function UsersPage() {
       is_active: false,
       suspension_reason: form.reason,
       suspension_detail: form.detail,
-      suspension_notes: form.notes.trim()
+      // Only the "Other" reason carries a description
+      suspension_notes: form.reason === 'other' ? form.notes.trim() : ''
     };
 
     const result = await applyWithRollback(target, payload);
@@ -835,24 +837,25 @@ export default function UsersPage() {
                 </div>
               )}
 
-              <div>
-                <label className="block font-bold text-gray-700 mb-1">
-                  {suspendForm.reason === 'other'
-                    ? <>Description <span className="text-red-500">*</span></>
-                    : 'Additional Notes (Optional, max 200 chars)'}
-                </label>
-                <textarea
-                  maxLength={200}
-                  rows={3}
-                  placeholder={suspendForm.reason === 'other' ? 'Describe the reason for this suspension...' : 'Provide specific notes regarding this suspension...'}
-                  value={suspendForm.notes}
-                  onChange={(e) => { setSuspendError(''); setSuspendForm({ ...suspendForm, notes: e.target.value }); }}
-                  className="w-full p-2.5 bg-white border border-gray-300 rounded-lg font-medium text-gray-800 focus:outline-none focus:border-red-500 leading-relaxed"
-                />
-                <span className="text-[10px] text-gray-400 block text-right mt-1">
-                  {suspendForm.notes.length}/200 characters
-                </span>
-              </div>
+              {/* The description only appears (and is required) when the reason is "Other" */}
+              {suspendForm.reason === 'other' && (
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">
+                    Description <span className="text-red-500">*</span>
+                  </label>
+                  <textarea
+                    maxLength={200}
+                    rows={3}
+                    placeholder="Describe the reason for this suspension..."
+                    value={suspendForm.notes}
+                    onChange={(e) => { setSuspendError(''); setSuspendForm({ ...suspendForm, notes: e.target.value }); }}
+                    className="w-full p-2.5 bg-white border border-gray-300 rounded-lg font-medium text-gray-800 focus:outline-none focus:border-red-500 leading-relaxed"
+                  />
+                  <span className="text-[10px] text-gray-400 block text-right mt-1">
+                    {suspendForm.notes.length}/200 characters
+                  </span>
+                </div>
+              )}
 
               {suspendError && (
                 <div className="p-2.5 bg-red-50 text-red-700 border border-red-200 rounded-lg font-semibold flex items-center gap-2">

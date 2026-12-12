@@ -62,8 +62,11 @@ export default function AnnouncementPage() {
     title: '',
     message: '',
     confirmText: 'Confirm',
+    loadingText: '',
     action: null
   });
+  // True while the confirmed action (publish / update / delete) is running, so every action shows the same spinner
+  const [isConfirming, setIsConfirming] = useState(false);
 
   // Video URL Cache Ref
   const videoCache = useRef({});
@@ -385,6 +388,7 @@ export default function AnnouncementPage() {
         ? `Are you sure you want to update the details for "${formData.title}"?`
         : `Are you sure you want to publish the new announcement "${formData.title}"?`,
       confirmText: isEditing ? 'Update' : 'Publish',
+      loadingText: isEditing ? 'Updating...' : 'Publishing...',
       action: executeFormSubmit
     });
   };
@@ -406,7 +410,8 @@ export default function AnnouncementPage() {
       setFeedback({ error: '', success: 'Announcement deleted successfully.' });
       setIsDetailModalOpen(false);
       setSelectedAnnouncement(null);
-      fetchAnnouncements(true);
+      // Wait for the refreshed list so the "Deleting..." spinner lasts until the table is up to date
+      await fetchAnnouncements(true);
     } catch (err) {
       setFeedback({ error: 'Failed to delete record.', success: '' });
     } finally {
@@ -424,6 +429,7 @@ export default function AnnouncementPage() {
       title: 'Delete Announcement',
       message: `Are you sure you want to remove "${target.title}"? This action cannot be reversed.`,
       confirmText: 'Delete Announcement',
+      loadingText: 'Deleting...',
       action: () => executeDelete(target)
     });
   };
@@ -763,7 +769,7 @@ export default function AnnouncementPage() {
 
       </div>
 
-      {/* CONFIRMATION DECISION MODAL */}
+      {/* CONFIRMATION DECISION MODAL (stays open with a spinner while the action runs) */}
       {confirmModal.isOpen && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[100] p-4 animate-fade-in">
           <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl border border-gray-100 flex flex-col items-center text-center">
@@ -781,20 +787,30 @@ export default function AnnouncementPage() {
 
             <div className="flex items-center gap-2 w-full">
               <button
+                disabled={isConfirming}
                 onClick={() => setConfirmModal(prev => ({ ...prev, isOpen: false }))}
-                className="flex-1 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs rounded-xl transition-all active:scale-95 cursor-pointer"
+                className="flex-1 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs rounded-xl transition-all active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Cancel
               </button>
               
               <button
-                onClick={() => {
-                  if (confirmModal.action) confirmModal.action();
+                disabled={isConfirming}
+                onClick={async () => {
+                  if (confirmModal.action) {
+                    setIsConfirming(true);
+                    try {
+                      await confirmModal.action();
+                    } finally {
+                      setIsConfirming(false);
+                    }
+                  }
                   setConfirmModal(prev => ({ ...prev, isOpen: false }));
                 }}
-                className="flex-1 py-2.5 bg-[#b32d2d] hover:bg-[#8b2323] text-white font-bold text-xs rounded-xl shadow-xs transition-all active:scale-95 cursor-pointer"
+                className="flex-1 py-2.5 bg-[#b32d2d] hover:bg-[#8b2323] text-white font-bold text-xs rounded-xl shadow-xs transition-all active:scale-95 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
               >
-                {confirmModal.confirmText}
+                {isConfirming && <Loader2 size={14} className="animate-spin" />}
+                {isConfirming ? (confirmModal.loadingText || 'Please wait...') : confirmModal.confirmText}
               </button>
             </div>
           </div>
